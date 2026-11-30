@@ -1739,6 +1739,8 @@ class _OcrBox:
 class _OcrWord:
     text: str
     bounding_rect: _OcrBox
+    # How sure the reader is (0-100). Windows OCR gives none: 100.
+    conf: float = 100.0
 
 
 @dataclass
@@ -1757,14 +1759,125 @@ def _recognize_png(data: bytes):
 
     Both give lines of words with a box each, in the picture's pixels.
     """
-    result = _recognize_png_windows(data)
-    if result is not None:
-        return result
-    return _recognize_png_tesseract(data)
+    arabic = _recognize_png_windows(data, "ar-SA")
+    english = None
+    for tag in _windows_english_tags():
+        english = _recognize_png_windows(data, tag)
+        if english is not None:
+            break
+    if arabic is None and english is None:
+        return _recognize_png_tesseract(data)
+    merged = _merge_readings(arabic, english)
+    if sum(len(line.words) for line in merged.lines) < 3:
+        # Windows read next to nothing (a script it has no pack for).
+        fallback = _recognize_png_tesseract(data)
+        if fallback is not None:
+            return fallback
+    return merged
+
+
+def _windows_english_tags() -> list[str]:
+    """English OCR languages this Windows has (en-US, en-GB ...), en-US first."""
+    tags = ["en-US"]
+    try:
+        from winrt.windows.media.ocr import OcrEngine
+
+        for language in OcrEngine.available_recognizer_languages:
+            tag = str(language.language_tag)
+            if tag.lower().startswith("en") and tag not in tags:
+                tags.append(tag)
+    except Exception:
+        pass
+    return tags
+
+
+def _merge_readings(arabic, english):
+    """
+    One reading of a page from Windows' Arabic and English readers.
+
+    The Arabic reader turns English words into scraps and the English one
+    drops Arabic, so each line is taken from the reader that knows its
+    script: Arabic lines from the first, lines of Latin words from the
+    second where the first has no Arabic word in the same place.
+    """
+    def lines_of(result) -> list:
+        out = []
+        for line in getattr(result, "lines", None) or []:
+            words = [
+                _OcrWord(str(getattr(w, "text", "") or ""), _OcrBox(float(w.bounding_rect.x), float(w.bounding_rect.y), float(w.bounding_rect.width), float(w.bounding_rect.height)))
+                for w in line.words
+            ]
+            if words:
+                out.append(words)
+        return out
+
+    arabic_lines = lines_of(arabic)
+    english_lines = lines_of(english)
+    if not english_lines:
+        return _OcrResult([_OcrLine(words) for words in arabic_lines])
+    if not arabic_lines:
+        return _OcrResult([_OcrLine(words) for words in english_lines])
+    kept = [words for words in arabic_lines if sum(1 for w in words if _arabic_count(w.text)) * 2 >= len(words)]
+    arabic_boxes = [w.bounding_rect for words in kept for w in words if _arabic_count(w.text)]
+
+    def over_arabic(word) -> bool:
+        cx = word.bounding_rect.x + word.bounding_rect.width / 2
+        cy = word.bounding_rect.y + word.bounding_rect.height / 2
+        return any(b.x <= cx <= b.x + b.width and b.y <= cy <= b.y + b.height for b in arabic_boxes)
+
+    for words in english_lines:
+        latin = [w for w in words if not over_arabic(w)]
+        if latin and sum(1 for w in latin if re.search(r"[A-Za-z0-9]", w.text)) * 2 >= len(latin):
+            kept.append(latin)
+    return _OcrResult([_OcrLine(words) for words in kept])
 
 
 def _recognize_png_tesseract(data: bytes):
-    """Tesseract's words (Arabic and English) in the shape Windows OCR returns."""
+    """
+    Tesseract's words (Arabic and English) in the shape Windows OCR returns.
+
+    With both models loaded, Tesseract reads some English words, and many
+    handwritten ones, as Arabic. A page that is mostly English is read once
+    more with the English model alone; its Arabic lines (a bilingual logo)
+    are kept from the first reading.
+    """
+    both = _recognize_png_tesseract_once(data, None)
+    if both is None:
+        return None
+    arabic = sum(1 for line in both.lines for w in line.words if _arabic_count(w.text) >= 2)
+    latin = sum(1 for line in both.lines for w in line.words if len(re.findall(r"[A-Za-z]", w.text)) >= 2 and not _arabic_count(w.text))
+    if latin >= max(5, arabic):
+        english = _recognize_png_tesseract_once(data, "eng")
+        if english is not None and english.lines:
+            return _english_first(english, both)
+    return both
+
+
+def _english_first(english, both):
+    """
+    An English page: the English-only reading, plus the Arabic lines of the
+    two-model reading that sit where the English reading has nothing (an
+    Arabic company name beside an English one).
+    """
+    boxes = [w.bounding_rect for line in english.lines for w in line.words]
+
+    def clear(word) -> bool:
+        r = word.bounding_rect
+        return not any(
+            min(r.x + r.width, b.x + b.width) > max(r.x, b.x) and min(r.y + r.height, b.y + b.height) > max(r.y, b.y)
+            for b in boxes
+        )
+
+    lines = [list(line.words) for line in english.lines]
+    for line in both.lines:
+        arabic = [w for w in line.words if _arabic_count(w.text) >= 3 and clear(w) and getattr(w, "conf", 100) >= 70]
+        if len(arabic) >= 2:
+            lines.append(arabic)
+    return _OcrResult([_OcrLine(words) for words in lines])
+
+
+def _recognize_png_tesseract_once(data: bytes, only: str | None):
+    """One Tesseract pass over the picture: both models, or one."""
     import os
     import subprocess
     import tempfile
@@ -1781,6 +1894,8 @@ def _recognize_png_tesseract(data: bytes):
         return None
     if not exe or not tessdata or "ara" not in (langs or ""):
         return None
+    if only:
+        langs = only
     with tempfile.TemporaryDirectory(prefix="pdf_tool_ocr_") as work:
         path = os.path.join(work, "page.png")
         with open(path, "wb") as handle:
@@ -1808,8 +1923,9 @@ def _recognize_png_tesseract(data: bytes):
             continue
         key = (parts[2], parts[3], parts[4])
         box = _OcrBox(float(parts[6]), float(parts[7]), float(parts[8]), float(parts[9]))
-        lines.setdefault(key, []).append(_OcrWord(text, box))
-    _reread_latin_in_arabic(data, list(lines.values()), exe, tessdata)
+        lines.setdefault(key, []).append(_OcrWord(text, box, confidence))
+    if only != "eng":
+        _reread_latin_in_arabic(data, list(lines.values()), exe, tessdata)
     _fill_line_gaps(data, list(lines.values()), exe, tessdata, langs)
     return _OcrResult([_OcrLine(words) for words in lines.values()])
 
@@ -1895,7 +2011,8 @@ def _fill_line_gaps(data: bytes, lines: list, exe: str, tessdata: str, langs: st
                 found = found[::-1]
             step = (x1 - x0) / len(found)
             for k, token in enumerate(found):
-                words.append(_OcrWord(token, _OcrBox(x0 + k * step, y0, step * 0.9, y1 - y0)))
+                # Read from a hole on its own: a likely word, not a sure one.
+                words.append(_OcrWord(token, _OcrBox(x0 + k * step, y0, step * 0.9, y1 - y0), 50.0))
 
 
 def _reread_latin_in_arabic(data: bytes, lines: list, exe: str, tessdata: str) -> None:
@@ -1951,8 +2068,8 @@ def _reread_latin_in_arabic(data: bytes, lines: list, exe: str, tessdata: str) -
                 word.text = text
 
 
-def _recognize_png_windows(data: bytes):
-    """Read one rendered page with Windows Arabic OCR."""
+def _recognize_png_windows(data: bytes, tag: str = "ar-SA"):
+    """Read one rendered page with Windows OCR in one language (None when Windows has no reader for it)."""
     try:
         from winrt.runtime import ApartmentType, init_apartment
         from winrt.windows.globalization import Language
@@ -1965,7 +2082,7 @@ def _recognize_png_windows(data: bytes):
         init_apartment(ApartmentType.MTA)
     except Exception:
         pass
-    engine = OcrEngine.try_create_from_language(Language("ar-SA"))
+    engine = OcrEngine.try_create_from_language(Language(tag))
     if engine is None:
         return None
     stream = InMemoryRandomAccessStream()
@@ -2243,6 +2360,24 @@ def _restore_layer_numbers(page: fitz.Page, atoms: list[_Atom]) -> list[_Atom]:
     return atoms
 
 
+def _scan_scale(page: fitz.Page, default: float = 2.0) -> float:
+    """
+    How large to draw a scanned page for reading: at the scan's own
+    resolution, up to four times, so small type in a phone photo of a form
+    is read from all its pixels.
+    """
+    best = default
+    try:
+        for info in page.get_image_info() or []:
+            box = fitz.Rect(info.get("bbox") or (0, 0, 0, 0))
+            if box.width * box.height < page.rect.width * page.rect.height * 0.5 or box.width <= 0:
+                continue
+            best = max(best, float(info.get("width") or 0) / box.width)
+    except Exception:
+        return default
+    return max(default, min(4.0, best))
+
+
 def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Atom]:
     """
     Words read from the rendered page, already in logical Unicode.
@@ -2260,6 +2395,7 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
         offset_x, offset_y = float(clip.x0), float(clip.y0)
         pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip, alpha=False)
     else:
+        scale = _scan_scale(page, scale)
         pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
     try:
         result = _recognize_png(pixmap.tobytes("png"))
@@ -2268,6 +2404,7 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
     if result is None:
         return []
     words = []
+    raw: list[tuple] = []
     for line_index, line in enumerate(result.lines):
         for item in line.words:
             text = plain_arabic(getattr(item, "text", "") or "")
@@ -2283,34 +2420,52 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
             text = plain_arabic(text)
             if not text:
                 continue
-            has_arabic = any(_is_arabic(char) for char in text)
-            quoted = any(char in "\"'«»“”" for char in text)
-            # A wordmark read as "2i?3O" or "30#2" is the logo, not a sentence.
-            # A quote or a one-letter Arabic token is not a wordmark.
-            if not has_arabic and not quoted and not re.fullmatch(r"[\d\s.,:;/()\-–—%+]+", text):
-                continue
-            if any(char.isascii() and char.isalpha() for char in text) and not has_arabic:
-                continue
             box = item.bounding_rect
             x0 = float(box.x) / scale + offset_x
             y0 = float(box.y) / scale + offset_y
             x1 = (float(box.x) + float(box.width)) / scale + offset_x
             y1 = (float(box.y) + float(box.height)) / scale + offset_y
-            short = quoted or (has_arabic and sum(1 for char in text if _is_arabic(char)) <= 1)
-            if (x1 - x0 < 1 or y1 - y0 < 6) and not short:
+            raw.append((text, x0, y0, x1, y1, line_index, float(getattr(item, "conf", 100.0) or 0.0)))
+    # Arabic pages and English pages are read alike, but the clean-up of
+    # logo scraps (Latin letters a wordmark turns into) is for Arabic pages.
+    arabic_words = sum(1 for item in raw if _arabic_count(item[0]) >= 2)
+    latin_words = sum(1 for item in raw if len(re.findall(r"[A-Za-z]", item[0])) >= 3 and not _arabic_count(item[0]))
+    latin_page = latin_words >= max(5, arabic_words)
+    for text, x0, y0, x1, y1, line_index, conf in raw:
+        has_arabic = any(_is_arabic(char) for char in text)
+        if latin_page and conf < 55 and len(re.findall(r"[A-Za-z\u0600-\u06FF]", text)) <= 3:
+            continue  # a box or a tick read as "LJ", "oA"
+        quoted = any(char in "\"'«»“”" for char in text)
+        # A wordmark read as "2i?3O" or "30#2" is the logo, not a sentence.
+        # A quote or a one-letter Arabic token is not a wordmark.
+        numeric = re.fullmatch(r"[\d\s.,:;/()\-–—%+#]+", text) is not None
+        letters = len(re.findall(r"[A-Za-z]", text))
+        if not has_arabic and not quoted and not numeric:
+            if latin_page:
+                # An English page: a word is kept unless it is mostly signs.
+                if letters < max(1, len(text.strip()) * 0.5):
+                    continue
+            elif not re.fullmatch(r"[A-Za-z][A-Za-z.\-']{3,}[.,:;)]?", text):
+                # An Arabic page: a whole English word stays, a scrap of
+                # a wordmark ("2i?3O") does not.
                 continue
-            if y1 - y0 < 3 and x1 - x0 < 2:
-                continue
-            # The authority name is real text. A two-letter scrap in that band is the logo.
-            if y1 < 72 and _arabic_count(text) < 4 and not text[:1].isdigit():
-                continue
-            # The dotted leader makes the page number read as ".4." or "، 5".
-            # The real digits are taken from the left margin of the PDF.
-            if x1 < 150 and not any(
-                0x0621 <= ord(char) <= 0x064A or 0x0671 <= ord(char) <= 0x06D3 for char in text
-            ):
-                continue
-            words.append((text, x0, y0, x1, y1, line_index))
+        short = quoted or (has_arabic and sum(1 for char in text if _is_arabic(char)) <= 1)
+        # A speck, not a word. Small type and short lowercase words ("on",
+        # "is") are only a few points tall and stay.
+        if (x1 - x0 < 1 or y1 - y0 < (3.0 if latin_page else 6.0)) and not short:
+            continue
+        if y1 - y0 < 3 and x1 - x0 < 2:
+            continue
+        # The authority name is real text. A two-letter scrap in that band is the logo.
+        if not latin_page and y1 < 72 and _arabic_count(text) < 4 and not text[:1].isdigit():
+            continue
+        # The dotted leader makes the page number read as ".4." or "، 5".
+        # The real digits are taken from the left margin of the PDF.
+        if not latin_page and x1 < 150 and not letters and not any(
+            0x0621 <= ord(char) <= 0x064A or 0x0671 <= ord(char) <= 0x06D3 for char in text
+        ):
+            continue
+        words.append((text, x0, y0, x1, y1, line_index, conf))
     if not words:
         return []
     # The reader's own lines: words of one printed line share its baseline,
@@ -2336,7 +2491,7 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
         baseline = sorted(word[4] for word in band)[len(band) // 2]
         heights = sorted(word[4] - word[2] for word in band)
         line_size = max(6.0, round(heights[len(heights) // 2] * 0.8 * 2) / 2)
-        for text, x0, y0, x1, y1, _line in band:
+        for text, x0, y0, x1, y1, _line, conf in band:
             arabic = _arabic_count(text) > 0 or any(char in "،؛؟\"'«»“”" for char in text)
             atoms.append(
                 _Atom(
@@ -2353,6 +2508,7 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
                     _color_near(sizes, (y0 + y1) / 2.0),
                 )
             )
+            atoms[-1].conf = conf
     if clip is not None:
         return atoms
     atoms.extend(_left_margin_numbers(page, atoms))
@@ -6843,6 +6999,8 @@ def _capture_flow(
             payload = None
             notes.append(f"Page {page_number}: the flowing reader failed ({exc}); the ordinary reader was used.")
         usable_tables = [t for t in (payload.tables if payload is not None else []) if getattr(t, "usable", True) and getattr(t, "rows", None)]
+        if not digital_layer and not usable_tables:
+            payload = None  # no table after all: the page is read from its picture below
         if payload is not None and (payload.lines or payload.tables) and (digital_layer or usable_tables):
             from core.flow_layout import page_flows_well
 
@@ -6859,6 +7017,17 @@ def _capture_flow(
         # No text layer: a scan, or a page printed with "Print to PDF" whose
         # letters are drawn as shapes. Its words are read from the page
         # picture and flow as paragraphs; its photos stay photos.
+        form = None
+        try:
+            if faithful.looks_like_form(page):
+                form = faithful.scan_form_page(page)
+        except Exception as exc:
+            notes.append(f"Page {page_number}: the form reader failed ({exc}).")
+        if form is not None:
+            notes.extend(form.notes)
+            record = WordPage(page_number, [], width, height, kind="scan")
+            record.faithful = form
+            return record
         try:
             payload = faithful.read_page(page, repair, background=False, from_picture=True)
         except Exception:

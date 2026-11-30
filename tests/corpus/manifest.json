@@ -424,6 +424,28 @@
       "mode": "editable",
       "min_similarity": 0.5,
       "notes": "Word draws borders as thin bars and shades every text line again; a line finder split each row into nine columns. PyMuPDF's layout step crashed the process on it."
+    },
+    {
+      "id": "scanned_form_en",
+      "file": "files/scanned_form_en.pdf",
+      "producer": "CamScanner (phone photo)",
+      "language": "en",
+      "structure": [
+        "form",
+        "checkboxes",
+        "handwriting",
+        "signature"
+      ],
+      "graphics": [
+        "scan"
+      ],
+      "font_issues": [
+        "no text layer"
+      ],
+      "orientation": "portrait",
+      "mode": "editable",
+      "min_similarity": 0.5,
+      "notes": "English form photographed with a phone. Once came out almost empty: the picture reader dropped English words. Now: scan behind, printed words editable, handwriting kept in the picture."
     }
   ],
   "missing_categories": [

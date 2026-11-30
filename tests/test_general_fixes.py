@@ -543,3 +543,59 @@ def test_rows_may_end_at_a_column_of_coloured_cells():
     assert _row_rule_beside_cells((120.0, 50.0, 420.0), frame, fills)
     assert not _row_rule_beside_cells((160.0, 50.0, 420.0), frame, fills)
     assert not _row_rule_beside_cells((120.0, 200.0, 300.0), frame, fills)
+
+
+# --- scanned pages in English; scanned forms -------------------------------------
+
+FORM = FILES / "scanned_form_en.pdf"
+
+
+def _ocr_result(words):
+    from core.docx_converter import _OcrBox, _OcrLine, _OcrResult, _OcrWord
+
+    return _OcrResult([_OcrLine([_OcrWord(t, _OcrBox(x, y, w, 20), c) for t, x, y, w, c in words])])
+
+
+def test_english_words_are_kept_when_the_page_is_english(monkeypatch):
+    from core import docx_converter
+
+    words = [(w, 100 + i * 120, 400, 100, 95) for i, w in enumerate(["Purpose", "of", "Recovery:", "Leaving", "the", "Company"])]
+    monkeypatch.setattr(docx_converter, "_recognize_png", lambda data: _ocr_result(words))
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    atoms = docx_converter._ocr_word_atoms(page)
+    assert "Company" in " ".join(a.text.strip() for a in atoms)
+    assert "of" in [a.text.strip() for a in atoms]  # short words stay
+
+
+def test_a_page_sized_scan_is_not_a_table():
+    from core.table_rebuild import classify_regions
+
+    if not FORM.exists():
+        pytest.skip("sample missing")
+    kinds = [r.kind for r in classify_regions(fitz.open(FORM)[0])]
+    assert "raster_table" not in kinds and "chart" not in kinds
+
+
+def test_form_detection_needs_a_scan_with_rules():
+    from core.faithful import looks_like_form
+
+    if not FORM.exists():
+        pytest.skip("sample missing")
+    assert looks_like_form(fitz.open(FORM)[0])
+    assert not looks_like_form(fitz.open(FILES / "arabic_news_scan.pdf")[1])
+    assert not looks_like_form(fitz.open(RELATED)[2])
+
+
+def test_words_painted_off_a_scan_take_the_paper_colour():
+    from core.faithful import _scan_without_words
+    from core.arabic_fixer import _Atom
+
+    doc = fitz.open()
+    page = doc.new_page(width=200, height=100)
+    page.draw_rect(page.rect, color=None, fill=(0.93, 0.92, 0.88))
+    page.insert_text((20, 50), "Hello", fontsize=20)
+    word = _Atom("Hello ", 19, 34, 75, 54, 19, 50, 0, 20.0, False)
+    picture = fitz.Pixmap(_scan_without_words(page, [word]))
+    x, y = int(45 * picture.width / 200), int(45 * picture.height / 100)
+    assert all(abs(a - b) <= 12 for a, b in zip(picture.pixel(x, y)[:3], (237, 235, 224)))

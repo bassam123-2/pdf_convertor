@@ -1373,6 +1373,159 @@ def _picture_page_furniture(payload, height: float) -> None:
     payload.lines = kept
 
 
+def scan_form_page(page: fitz.Page) -> FaithfulPage | None:
+    """
+    A scanned form, written as it looks: the scan behind, the printed words
+    on it as editable text in their places.
+
+    A form's boxes, lines, ticks, logo, stamp and handwriting are what make
+    it a form; written as paragraphs they are lost. Here the scan stays as
+    the page picture. Each word the reader is sure of (printed type) is
+    taken off the picture, painted over in the paper's own colour, and
+    written back as a text box where it was. Words it is not sure of
+    (handwriting, a signature, a stamp) stay in the picture untouched.
+    """
+    reading = page_reading(page, keep_unread=True, from_picture=True)
+    # Printed type reads at 85-97; handwriting rarely above 80.
+    sure = [atom for atom in reading.letters if float(getattr(atom, "conf", 100.0)) >= 80 and (atom.text or "").strip()]
+    if len(sure) < 8:
+        return None
+    payload = FaithfulPage(float(page.rect.width), float(page.rect.height))
+    from core.docx_converter import _cluster_baselines
+
+    reads_left = _page_reads_left(sure)
+    for band in _cluster_baselines(sure):
+        for part in _split_band(band, [], [], 5.0):
+            try:
+                line = _build_line(part, reads_left)
+            except Exception:
+                line = None
+            if line is not None:
+                payload.lines.append(line)
+    payload.lines.sort(key=lambda line: (round(line.baseline, 1), line.x0))
+    _picture_page_furniture(payload, float(page.rect.height))
+    _fit_lines_to_boxes(payload.lines)
+    try:
+        payload.background = _scan_without_words(page, sure)
+    except Exception as exc:
+        payload.notes.append(f"Page {page.number + 1}: the scan could not be cleaned ({exc}); kept as a picture.")
+        return None
+    payload.read_from_picture = len(sure)
+    payload.notes.append(
+        f"Page {page.number + 1}: scanned form; {len(sure)} printed words are editable text, "
+        "handwriting and marks stay in the picture."
+    )
+    return payload
+
+
+def _fit_lines_to_boxes(lines: list) -> None:
+    """
+    Each line of a form in a size that fills its printed width in the output
+    font, never larger than its letters' height says. A label then ends
+    where it ended on the form, not cut off at the edge of its box.
+    """
+    try:
+        from core.docx_converter import output_fonts
+        from core.flow_layout import _advances
+
+        family = output_fonts()[1] or "Times New Roman"
+        advances = _advances(family) or _advances("Times New Roman")
+    except Exception:
+        advances = None
+    for line in lines:
+        base = float(line.size or 9)
+        size = base
+        text = (line.text or "").strip()
+        if advances and text:
+            default = advances.get("\u0628", 0.5)
+            joined = _joined_ratio(family)
+            em = sum(advances.get(char, default) * (joined if _is_arabic(char) else 1.0) for char in text)
+            if em > 0:
+                size = min(base * 1.15, (line.x1 - line.x0) / em * 0.95)
+        line.size = round(max(5.0, size) * 2) / 2
+        for chunk in line.chunks or []:
+            chunk.size = line.size
+
+
+def _scan_without_words(page: fitz.Page, atoms: list) -> bytes:
+    """The page picture with each of these words painted over in the paper colour around it."""
+    zoom = _zoom(page)
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+    width, height, n = pixmap.width, pixmap.height, pixmap.n
+    samples = bytearray(pixmap.samples)
+    stride = pixmap.stride
+
+    def pixel(x: int, y: int) -> tuple:
+        x = min(max(x, 0), width - 1)
+        y = min(max(y, 0), height - 1)
+        at = y * stride + x * n
+        return tuple(samples[at:at + 3])
+
+    for atom in atoms:
+        pad = 0.8
+        x0 = int((atom.x0 - pad) * zoom)
+        x1 = int((atom.x1 + pad) * zoom) + 1
+        y0 = int((atom.y0 - pad) * zoom)
+        y1 = int((atom.y1 + pad) * zoom) + 1
+        if x1 <= x0 or y1 <= y0:
+            continue
+        # The paper around the word: the brightest half of the pixels on a
+        # ring just outside it (ink and rules are darker than paper).
+        ring = []
+        step = max(1, (x1 - x0) // 24)
+        for x in range(x0, x1, step):
+            ring.append(pixel(x, y0 - 2))
+            ring.append(pixel(x, y1 + 2))
+        for y in range(y0, y1, max(1, (y1 - y0) // 6)):
+            ring.append(pixel(x0 - 2, y))
+            ring.append(pixel(x1 + 2, y))
+        ring.sort(key=sum)
+        bright = ring[len(ring) // 2:] or ring
+        colour = tuple(sorted(c[k] for c in bright)[len(bright) // 2] for k in range(3))
+        row = bytes(colour) * (x1 - x0)
+        for y in range(max(0, y0), min(height, y1)):
+            start = y * stride + max(0, x0) * n
+            end = y * stride + min(width, x1) * n
+            samples[start:end] = row[: end - start]
+    cleaned = fitz.Pixmap(fitz.csRGB, width, height, bytes(samples), False)
+    return _encode(cleaned)
+
+
+def looks_like_form(page: fitz.Page) -> bool:
+    """
+    A scan with a form's ruling: several long straight lines across it
+    (field underlines, boxes, section rules). Plain text pages have none.
+    """
+    # Only a page that is itself a picture (a scan, a phone photo): a page
+    # drawn with vectors keeps its lines as lines already.
+    area = float(page.rect.width * page.rect.height) or 1.0
+    try:
+        scanned = any(
+            fitz.Rect(info["bbox"]).get_area() >= area * 0.7 for info in page.get_image_info() if info.get("bbox")
+        )
+    except Exception:
+        scanned = False
+    if not scanned:
+        return False
+    try:
+        import cv2
+        import numpy as np
+    except Exception:
+        return False
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), colorspace=fitz.csGRAY, alpha=False)
+    gray = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.stride)[:, : pixmap.width]
+    ink = 255 - cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 25, 12)
+    across = max(30, pixmap.width // 8)
+    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (across, 1)))
+    count, _labels, stats, _centres = cv2.connectedComponentsWithStats(lines)
+    long_lines = sum(1 for k in range(1, count) if stats[k, cv2.CC_STAT_WIDTH] >= across)
+    down = max(30, pixmap.height // 30)
+    upright = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, down)))
+    count_v, _l, stats_v, _c = cv2.connectedComponentsWithStats(upright)
+    boxes = sum(1 for k in range(1, count_v) if stats_v[k, cv2.CC_STAT_HEIGHT] >= down)
+    return long_lines >= 10 and boxes >= 4
+
+
 def read_page(page: fitz.Page, repair: str = "", background: bool = True, from_picture: bool = False) -> FaithfulPage:
     """
     Read one PDF page into a background picture and text lines.
