@@ -1,4 +1,4 @@
-# Build the Windows installer on every change to the tool.
+# Build the Windows installer, on request.
 #
 # The packaged app runs its own self test (every module, Tesseract with
 # Arabic, a real PDF to Word conversion) before the installer is made. The
@@ -7,20 +7,8 @@
 name: Windows app
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "app.py"
-      - "desktop_app.pyw"
-      - "core/**"
-      - "engine/**"
-      - "utils/**"
-      - "tessdata/**"
-      - "packaging/**"
-      - "PDFTool.spec"
-      - "requirements.txt"
-      - ".streamlit/**"
-      - ".github/workflows/windows-app.yml"
+  # Built only when asked (Actions → Windows app → Run workflow): the work
+  # goes on in the Streamlit page; an installer is made when one is wanted.
   workflow_dispatch:
 
 permissions:

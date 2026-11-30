@@ -63,7 +63,8 @@ _NAMESPACES = (
     'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
     'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
     'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
-    'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
+    'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" '
+    'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
 )
 _SHAPE_URI = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
 
@@ -139,6 +140,8 @@ class FaithfulPage:
     page_label_number: int | None = None
     # Upright rules (x, y0, y1) used to clamp text boxes inside columns.
     column_rules: list[tuple[float, float, float]] = field(default_factory=list)
+    # A scanned form's own objects (fields, check boxes, boxes, marks).
+    form: object | None = None
 
 
 def frame_for(width: float, height: float, fit_a4: bool) -> tuple[float, float, float, tuple[float, float]]:
@@ -1388,6 +1391,12 @@ def scan_form_page(page: fitz.Page) -> FaithfulPage | None:
     reading = page_reading(page, keep_unread=True, from_picture=True)
     # Printed type reads at 85-97; handwriting rarely above 80.
     sure = [atom for atom in reading.letters if float(getattr(atom, "conf", 100.0)) >= 80 and (atom.text or "").strip()]
+    # On an English form an Arabic reading is most often a logo or a scrawl:
+    # it is trusted only when the reader is all but certain.
+    latin = sum(1 for atom in sure if re.search(r"[A-Za-z]", atom.text))
+    arabic = sum(1 for atom in sure if any(_is_arabic(char) for char in atom.text))
+    if latin > arabic * 3:
+        sure = [atom for atom in sure if not any(_is_arabic(char) for char in atom.text) or float(getattr(atom, "conf", 0)) >= 92]
     if len(sure) < 8:
         return None
     payload = FaithfulPage(float(page.rect.width), float(page.rect.height))
@@ -1405,16 +1414,42 @@ def scan_form_page(page: fitz.Page) -> FaithfulPage | None:
     payload.lines.sort(key=lambda line: (round(line.baseline, 1), line.x0))
     _picture_page_furniture(payload, float(page.rect.height))
     _fit_lines_to_boxes(payload.lines)
+    unsure = [atom for atom in reading.letters if float(getattr(atom, "conf", 100.0)) < 80 and (atom.text or "").strip()]
     try:
-        payload.background = _scan_without_words(page, sure)
+        from core.form_objects import read_form
+
+        payload.form = read_form(page, sure, unsure)
     except Exception as exc:
-        payload.notes.append(f"Page {page.number + 1}: the scan could not be cleaned ({exc}); kept as a picture.")
-        return None
+        payload.notes.append(f"Page {page.number + 1}: the form's parts could not be read ({exc}); its scan stays behind the text.")
+        payload.form = None
+    if payload.form is not None and payload.form.absorbed:
+        # Words that were a check box read as letters leave the text.
+        gone = payload.form.absorbed
+        keep = [atom for atom in sure if id(atom) not in gone]
+        payload.lines = []
+        for band in _cluster_baselines(keep):
+            for part in _split_band(band, [], [], 5.0):
+                try:
+                    line = _build_line(part, reads_left)
+                except Exception:
+                    line = None
+                if line is not None:
+                    payload.lines.append(line)
+        payload.lines.sort(key=lambda line: (round(line.baseline, 1), line.x0))
+        _picture_page_furniture(payload, float(page.rect.height))
+        _fit_lines_to_boxes(payload.lines)
+    if payload.form is None:
+        try:
+            payload.background = _scan_without_words(page, sure)
+        except Exception:
+            return None
     payload.read_from_picture = len(sure)
-    payload.notes.append(
-        f"Page {page.number + 1}: scanned form; {len(sure)} printed words are editable text, "
-        "handwriting and marks stay in the picture."
-    )
+    form = payload.form
+    if form is not None:
+        payload.notes.append(
+            f"Page {page.number + 1}: scanned form; {len(sure)} printed words, {len(form.fields)} fields, "
+            f"{len(form.checks)} check boxes, {len(form.boxes)} boxes and {len(form.pictures)} marks, each its own object."
+        )
     return payload
 
 
@@ -2202,6 +2237,122 @@ def _line_xml(
     return xml, flags
 
 
+def _anchor_xml(ident: int, order: int, left: float, top: float, width: float, height: float, body: str, behind: bool = False, name: str = "Shape") -> str:
+    """A shape anchored to the page at (left, top), in points."""
+    return (
+        f"<w:r {_NAMESPACES}><w:rPr><w:noProof/></w:rPr><w:drawing>"
+        '<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" '
+        f'relativeHeight="{(10 if behind else 2000) + order}" behindDoc="{1 if behind else 0}" locked="0" layoutInCell="1" allowOverlap="1">'
+        '<wp:simplePos x="0" y="0"/>'
+        f'<wp:positionH relativeFrom="page"><wp:posOffset>{_emu(left)}</wp:posOffset></wp:positionH>'
+        f'<wp:positionV relativeFrom="page"><wp:posOffset>{_emu(top)}</wp:posOffset></wp:positionV>'
+        f'<wp:extent cx="{_emu(max(width, 0.5))}" cy="{_emu(max(height, 0.5))}"/>'
+        '<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/>'
+        f'<wp:docPr id="{ident}" name="{name} {ident}"/><wp:cNvGraphicFramePr/>'
+        f'<a:graphic><a:graphicData uri="{_SHAPE_URI}">{body}</a:graphicData></a:graphic>'
+        "</wp:anchor></w:drawing></w:r>"
+    )
+
+
+def _text_box_body(width: float, height: float, paragraph: str, outline: bool, geometry: str = "rect") -> str:
+    line = '<a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>' if outline else "<a:ln><a:noFill/></a:ln>"
+    return (
+        '<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr>'
+        f'<a:xfrm><a:off x="0" y="0"/><a:ext cx="{_emu(max(width, 0.5))}" cy="{_emu(max(height, 0.5))}"/></a:xfrm>'
+        f'<a:prstGeom prst="{geometry}"><a:avLst/></a:prstGeom><a:noFill/>{line}</wps:spPr>'
+        f"<wps:txbx><w:txbxContent>{paragraph}</w:txbxContent></wps:txbx>"
+        '<wps:bodyPr rot="0" vert="horz" wrap="square" lIns="18000" tIns="0" rIns="18000" bIns="0" '
+        'anchor="b" anchorCtr="0"><a:noAutofit/></wps:bodyPr></wps:wsp>'
+    )
+
+
+def _form_paragraph(text: str, size: float, underline: bool) -> str:
+    """One paragraph for a field or a box; its bottom border is the field's line."""
+    from xml.sax.saxutils import escape as _escape
+
+    rtl = any(_is_arabic(char) for char in text)
+    border = '<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="0" w:color="000000"/></w:pBdr>' if underline else ""
+    half = max(10, int(round(size * 2)))
+    run = (
+        f'<w:r><w:rPr>{"<w:rtl/>" if rtl else ""}<w:color w:val="1F3A8A"/><w:sz w:val="{half}"/><w:szCs w:val="{half}"/></w:rPr>'
+        f'<w:t xml:space="preserve">{_escape(text)}</w:t></w:r>'
+    ) if text else ""
+    return (
+        "<w:p><w:pPr>" + border +
+        f'<w:bidi w:val="{1 if rtl else 0}"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>'
+        f'<w:jc w:val="{"right" if rtl else "left"}"/><w:rPr><w:sz w:val="{half}"/></w:rPr></w:pPr>{run}</w:p>'
+    )
+
+
+def _check_paragraph(checked: bool, size: float) -> str:
+    """A Word check box: a click turns ☐ into ☒ and back."""
+    half = max(12, int(round(size * 2)))
+    mark = "\u2612" if checked else "\u2610"
+    return (
+        '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>'
+        '<w:sdt><w:sdtPr><w14:checkbox>'
+        f'<w14:checked w14:val="{1 if checked else 0}"/>'
+        '<w14:checkedState w14:val="2612" w14:font="MS Gothic"/>'
+        '<w14:uncheckedState w14:val="2610" w14:font="MS Gothic"/>'
+        '</w14:checkbox></w:sdtPr><w:sdtContent>'
+        f'<w:r><w:rPr><w:rFonts w:ascii="MS Gothic" w:eastAsia="MS Gothic" w:hAnsi="MS Gothic" w:cs="MS Gothic"/>'
+        f'<w:sz w:val="{half}"/><w:szCs w:val="{half}"/></w:rPr><w:t>{mark}</w:t></w:r>'
+        "</w:sdtContent></w:sdt></w:p>"
+    )
+
+
+def _write_form(host, form, scale: float, off_x: float, off_y: float, counts: dict) -> None:
+    """Every part of a scanned form as its own Word object."""
+    from core.html_layout import _float_drawing, _next_id
+
+    def place(box) -> tuple[float, float, float, float]:
+        x0, y0, x1, y1 = box
+        return x0 * scale + off_x, y0 * scale + off_y, (x1 - x0) * scale, (y1 - y0) * scale
+
+    order = 0
+    for box in form.boxes:
+        left, top, width, height = place(box.bbox)
+        paragraph = _form_paragraph("", 10 * scale, False)
+        xml = _anchor_xml(_next_id(), order, left, top, width, height, _text_box_body(width, height, paragraph, True), behind=box.frame, name="Frame" if box.frame else "Box")
+        host._p.append(parse_xml(xml))
+        order += 1
+    for rule in form.rules:
+        left, top, width, height = place(rule.bbox)
+        body = (
+            '<wps:wsp><wps:cNvSpPr/><wps:spPr>'
+            f'<a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="{_emu(height)}"/></a:xfrm>'
+            '<a:prstGeom prst="line"><a:avLst/></a:prstGeom>'
+            '<a:ln w="9525"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln></wps:spPr>'
+            '<wps:bodyPr/></wps:wsp>'
+        )
+        host._p.append(parse_xml(_anchor_xml(_next_id(), order, left + width / 2, top, 0.5, height, body, name="Line")))
+        order += 1
+    for form_field in form.fields:
+        left, top, width, height = place(form_field.bbox)
+        size = max(7.0, min(11.0, height * 0.62))
+        paragraph = _form_paragraph(form_field.text, size, True)
+        xml = _anchor_xml(_next_id(), order, left, top, width, height, _text_box_body(width, height, paragraph, False), name="Field")
+        host._p.append(parse_xml(xml))
+        order += 1
+    for check in form.checks:
+        left, top, width, height = place(check.bbox)
+        side = max(width, height)
+        paragraph = _check_paragraph(check.checked, side * 0.95)
+        pad = side * 0.25
+        xml = _anchor_xml(_next_id(), order, left - pad, top - pad, side + 2 * pad, side + 2 * pad, _text_box_body(side + 2 * pad, side + 2 * pad, paragraph, False), name="Check box")
+        host._p.append(parse_xml(xml.replace('anchor="b"', 'anchor="ctr"')))
+        order += 1
+    for picture in form.pictures:
+        if not picture.png:
+            continue
+        left, top, width, height = place(picture.bbox)
+        run = host.add_run()
+        run.add_picture(BytesIO(picture.png), width=Emu(_emu(width)))
+        _float_drawing(run, left, top, width, height, behind=False)
+        order += 1
+    counts["form_objects"] = counts.get("form_objects", 0) + order
+
+
 def write_page(
     document,
     payload: FaithfulPage,
@@ -2234,6 +2385,11 @@ def write_page(
         for properties in run._r.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"):
             properties.set("name", "Page background")
             properties.set("descr", "Non-editable page graphics")
+    if getattr(payload, "form", None) is not None:
+        try:
+            _write_form(host, payload.form, scale, off_x, off_y, counts)
+        except Exception as exc:
+            counts.setdefault("skipped", []).append(f"The form's parts could not be written: {exc}")
     rules = list(getattr(payload, "column_rules", None) or [])
     clamped = 0
     outside = 0

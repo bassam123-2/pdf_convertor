@@ -1,8 +1,8 @@
 # PDF Converter: the Windows app
 
 ## Get the installer
-Every change pushed to `main` builds a new installer on GitHub (workflow
-"Windows app"). The packaged app checks itself first: every module,
+The installer is built on GitHub when asked: Actions → "Windows app" →
+Run workflow. The packaged app checks itself first: every module,
 Tesseract with Arabic, and a real PDF to Word conversion. An installer is
 made only when all of that passes.
 

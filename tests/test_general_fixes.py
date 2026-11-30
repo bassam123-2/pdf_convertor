@@ -599,3 +599,27 @@ def test_words_painted_off_a_scan_take_the_paper_colour():
     picture = fitz.Pixmap(_scan_without_words(page, [word]))
     x, y = int(45 * picture.width / 200), int(45 * picture.height / 100)
     assert all(abs(a - b) <= 12 for a, b in zip(picture.pixel(x, y)[:3], (237, 235, 224)))
+
+
+def test_scanned_form_becomes_separate_objects():
+    from core.faithful import scan_form_page
+
+    if not FORM.exists():
+        pytest.skip("sample missing")
+    from engine.tesseract_bin import find_exe
+
+    if not find_exe():
+        pytest.skip("Tesseract is not installed")
+    payload = scan_form_page(fitz.open(FORM)[0])
+    form = payload.form
+    assert payload.background == b""  # no page picture behind the objects
+    assert len(form.fields) >= 30 and len(form.checks) >= 10
+    assert sum(1 for check in form.checks if check.checked) >= 2
+    assert form.pictures and all(p.png for p in form.pictures)
+
+
+def test_form_check_box_is_a_word_check_box():
+    from core.faithful import _check_paragraph
+
+    xml = _check_paragraph(True, 10)
+    assert "w14:checkbox" in xml and 'w14:val="1"' in xml and "☒" in xml

@@ -104,9 +104,6 @@ try:
     from core.docx_converter import WordOptions
     from core.docx_converter import (
         read_word_build,
-        rescan_word_page,
-        set_word_page_chrome,
-        undo_word_page,
         write_word_build,
     )
     from core.excel_converter import ConversionError as ExcelError
@@ -599,18 +596,6 @@ def _convert_word(data: bytes, filename: str, password: str, options: WordOption
         return read_output(target), counts, build
 
 
-def _rebuild_word(result: dict) -> None:
-    """Write the .docx again from the pages stored for this conversion."""
-    build = result.get("build")
-    if build is None:
-        return
-    with conversion_workspace("pdf-word-edit-") as root:
-        target = root / "edited.docx"
-        result["counts"] = write_word_build(build, target)
-        result["bytes"] = read_output(target)
-    result["revision"] = int(result.get("revision") or 0) + 1
-
-
 def _word_options_guide() -> None:
     """Arabic notes for the choices before conversion and the fixes after it."""
     with st.expander("دليل خيارات وورد", expanded=False):
@@ -636,29 +621,9 @@ def _word_options_guide() -> None:
 
 **بعد التحويل**
 
-اختر صفحة واحدة. باقي الصفحات تبقى كما قُرئت. إعادة القراءة والتراجع يبقيان لغة التحويل والهيدر والفوتر نفسيهما.
-
-**إصلاح اتجاه النص وتداخل الكلمات.** يعيد ترتيب الكتل من اليمين، ويزيل الكلمة المنسوخة فوق كلمة أخرى، ويعيد الفقرة المتصلة.
-
-**إعادة استخراج الصور والإنفوجرافيك.** يستبدل الصور والرسوم في الصفحة بدقة أعلى، ويترك النص والجداول.
-
-**إعادة بناء الجداول فقط.** يعيد قراءة جداول هذه الصفحة وحدها.
-
-**إعادة فحص شامل للصفحة.** يعيد بناء الصفحة من الملف بالخيارات نفسها.
-
-**الهيدر والفوتر لهذه الصفحة.** يخفي الرأس أو الذيل في صفحة الفهرس أو اللوحة الكاملة. يعمل عندما كان التثبيت مفعّلاً قبل التحويل.
-
-**تراجع عن تعديل الصفحة.** يعيد هذه الصفحة إلى ما كانت عليه قبل آخر إعادة قراءة أو إخفاء.
+**معاينة قبل التنزيل.** تظهر كل صفحة من ملف الوورد كما سيفتحها وورد، بجانب صفحة الـ PDF الأصلية. تنقّل بين الصفحات وقارن، ثم نزّل الملف.
             """
         )
-
-
-_WORD_FIXES = (
-    ("rtl", "إصلاح اتجاه النص وتداخل الكلمات"),
-    ("images", "إعادة استخراج الصور والإنفوجرافيك"),
-    ("tables", "إعادة بناء الجداول فقط"),
-    ("full", "إعادة فحص شامل للصفحة"),
-)
 
 
 def _convert_excel(data: bytes, filename: str, password: str, progress, strict: bool = True, direction: str = "auto") -> dict:
@@ -730,20 +695,6 @@ def _clip(text: str, limit: int = 320) -> str:
     if len(compact) <= limit:
         return compact
     return compact[: limit - 1].rstrip() + "…"
-
-
-def _word_preview(payload: bytes, limit: int = 5) -> list[tuple[str, bool]]:
-    document = Document(BytesIO(payload))
-    lines: list[tuple[str, bool]] = []
-    for paragraph in document.paragraphs:
-        text = paragraph.text.strip()
-        if not text:
-            continue
-        heading = any(run.bold for run in paragraph.runs)
-        lines.append((_clip(text), heading))
-        if len(lines) >= limit:
-            break
-    return lines
 
 
 def _note(title: str, items: list[tuple[str, str]]) -> str:
@@ -909,9 +860,9 @@ def _render_word() -> None:
                 "في ملف وورد",
                 [
                     ("اتجاه الفقرة", "الكتابة العربية تبدأ من اليمين وتجري باتجاهها الطبيعي."),
-                    ("صفحة واحدة", "إعادة القراءة تستبدل الصفحة المختارة وتترك الباقي."),
-                    ("الهيدر والفوتر", "يمكن إخفاؤهما في صفحة الفهرس أو اللوحة الكاملة."),
-                    ("التنزيل", "الملف يُبنى من آخر حالة محفوظة للصفحات."),
+                    ("جداول وصور", "الجداول تصبح جداول وورد حقيقية، والصور تبقى في أماكنها."),
+                    ("معاينة", "بعد التحويل تظهر صفحات الوورد بجانب صفحات الـ PDF قبل التنزيل."),
+                    ("التنزيل", "زر واحد، والملف يُفتح في وورد مباشرة."),
                 ],
             ),
             unsafe_allow_html=True,
@@ -942,295 +893,122 @@ def _run_word(uploaded, password: str, options: WordOptions) -> None:
     st.toast("تم إنشاء ملف وورد")
 
 
-def _word_page_tools(result: dict) -> None:
-    """Re-read one stored page, or hide its header and footer, then rebuild the file."""
-    build = result.get("build")
-    pages = list(getattr(build, "pages", []) or [])
-    if not pages or not result.get("pdf"):
-        return
-    st.markdown('<div class="section-label">بعد التحويل — صفحة واحدة</div>', unsafe_allow_html=True)
-    st.caption("العمل يجري على الصفحة المختارة. الصفحات الأخرى تبقى كما هي في الملف.")
-    labels = {page.number: f"صفحة {page.number}" for page in pages}
-    numbers = [page.number for page in pages]
-    token = st.session_state.get(_WORD_TOKEN) or "word"
-    revision = int(result.get("revision") or 0)
-    selected = st.selectbox(
-        "الصفحة",
-        options=numbers,
-        format_func=lambda number: labels[number],
-        key=f"word_page_{token}",
-    )
-    record = next(page for page in pages if page.number == int(selected))
-    mode = st.selectbox(
-        "نوع المعالجة",
-        options=[item[0] for item in _WORD_FIXES],
-        format_func=lambda item: dict(_WORD_FIXES)[item],
-        key=f"word_fix_{token}",
-    )
-    lock_header = bool(build.options.lock_header)
-    lock_footer = bool(build.options.lock_footer)
-    header_col, footer_col = st.columns(2)
-    with header_col:
-        show_header = st.checkbox(
-            "إظهار الهيدر في هذه الصفحة",
-            value=bool(record.show_header and lock_header and not record.cover),
-            key=f"word_page_header_{token}_{record.number}_{revision}",
-            disabled=not lock_header or record.cover,
-        )
-    with footer_col:
-        show_footer = st.checkbox(
-            "إظهار الفوتر في هذه الصفحة",
-            value=bool(record.show_footer and lock_footer and not record.cover),
-            key=f"word_page_footer_{token}_{record.number}_{revision}",
-            disabled=not lock_footer or record.cover,
-        )
-    rescan_col, chrome_col, undo_col = st.columns(3)
-    with rescan_col:
-        rescan = st.button("إعادة معالجة الصفحة", key="word_rescan", width="stretch")
-    with chrome_col:
-        apply_chrome = st.button(
-            "تطبيق الهيدر والفوتر",
-            key="word_chrome",
-            width="stretch",
-            disabled=record.cover or (not lock_header and not lock_footer),
-        )
-    with undo_col:
-        undo = st.button(
-            "تراجع عن تعديل الصفحة",
-            key="word_undo",
-            width="stretch",
-            disabled=not record.undo,
-        )
-    if not (rescan or apply_chrome or undo):
-        return
-    try:
-        if undo:
-            undo_word_page(build, int(selected))
-            note = "تم التراجع عن تعديل الصفحة"
-        elif apply_chrome:
-            before = (record.show_header, record.show_footer)
-            set_word_page_chrome(build, int(selected), bool(show_header), bool(show_footer))
-            if (record.show_header, record.show_footer) == before:
-                st.toast("الهيدر والفوتر على هذه الصفحة كما هما")
-                return
-            note = "تم تحديث الهيدر والفوتر لهذه الصفحة"
-        else:
-            with conversion_workspace("pdf-word-page-") as root:
-                source = root / "page.pdf"
-                source.write_bytes(result["pdf"])
-                rescan_word_page(source, build, int(selected), str(mode), result.get("password") or "")
-            note = "أُعيدت معالجة الصفحة"
-        _rebuild_word(result)
-    except (WordError, ValueError) as exc:
-        st.error(_arabic_error(exc))
-        return
-    except Exception as exc:
-        st.error("حدث خطأ غير متوقع أثناء تعديل الصفحة.")
-        st.exception(exc)
-        return
-    st.session_state[_WORD_RESULT] = result
-    st.toast(note)
-    st.rerun()
-
-
-def _score_color(score: float | None, threshold: float = 97.0) -> str:
-    if score is None:
-        return "#9aa4b2"
-    if score >= threshold:
-        return "#1f8a4c"
-    if score >= threshold - 10:
-        return "#c48a1a"
-    return "#c0392b"
-
-
-def _sim_persist_dir(token: str) -> Path:
-    import re
-    import tempfile
-
-    # Upload tokens look like "{uuid}:{size}"; ":" is illegal in Windows paths.
-    safe = re.sub(r'[<>:"/\\|?*]+', "_", str(token or "word")).strip(" ._") or "word"
-    root = Path(tempfile.gettempdir()) / "pdf_tool_sim_ui" / safe
-    root.mkdir(parents=True, exist_ok=True)
-    return root
-
-
-def _word_similarity_preview(result: dict) -> None:
+def _word_render_pdf(docx_bytes: bytes) -> tuple[bytes | None, str]:
     """
-    Minimal Round 7 preview: score thumbnails, side-by-side + diff, reconvert, undo.
-    Uses core.similarity only; conversion stays faithful by default.
+    The Word file printed to PDF, as Word itself lays it out (LibreOffice
+    where Word is not installed). Cached per file, so moving between pages
+    does not print it again.
     """
-    pdf_bytes = result.get("pdf")
-    docx_bytes = result.get("bytes")
-    if not pdf_bytes or not docx_bytes:
-        return
-    st.markdown('<div class="section-label">معاينة التشابه قبل التنزيل</div>', unsafe_allow_html=True)
-    st.caption(
-        "الصور منخفضة الدقة افتراضياً. الخطوط الناقصة على الجهاز تؤثر على الدرجة. "
-        "الوضع الافتراضي يبقى faithful دون ملاءمة A4."
-    )
-    token = st.session_state.get(_WORD_TOKEN) or "word"
-    persist = _sim_persist_dir(token)
-    if st.button("حساب درجات الصفحات", key=f"sim_score_{token}"):
+    key = hashlib.sha1(docx_bytes).hexdigest()
+    cached = st.session_state.get("_word_preview_pdf")
+    if cached and cached.get("key") == key:
+        return cached.get("pdf"), cached.get("renderer", "")
+    from core.visual_check import RenderError, available_renderers, render_docx
+
+    if not available_renderers():
+        st.session_state["_word_preview_pdf"] = {"key": key, "pdf": None, "renderer": ""}
+        return None, ""
+    with conversion_workspace("pdf-word-preview-") as root:
+        source = root / "preview.docx"
+        target = root / "preview.pdf"
+        source.write_bytes(docx_bytes)
         try:
-            from core import similarity
-            from core.visual_check import RenderError
+            renderer = render_docx(source, target)
+            data = target.read_bytes()
+        except (RenderError, OSError) as exc:
+            st.caption(f"تعذّر تجهيز المعاينة: {exc}")
+            return None, ""
+    st.session_state["_word_preview_pdf"] = {"key": key, "pdf": data, "renderer": renderer}
+    return data, renderer
 
-            pdf_path = persist / "source.pdf"
-            docx_path = persist / "result.docx"
-            project_path = persist / "job.project.json"
-            out = persist / "sim"
-            pdf_path.write_bytes(pdf_bytes)
-            docx_path.write_bytes(docx_bytes)
-            report = similarity.run_report(
-                pdf_path,
-                docx_path,
-                out,
-                scale=similarity.PREVIEW_SCALE,
-                workers=2,
-                project_path=project_path,
-            )
-            st.session_state[f"sim_report_{token}"] = {
-                "pages": [page.as_dict() for page in report.pages],
-                "mean": report.mean_score,
-                "renderer": report.renderer,
-                "warnings": report.warnings,
-                "out": str(out),
-                "project": str(project_path),
-            }
-        except RenderError as exc:
-            st.warning(str(exc))
-            return
-        except Exception as exc:
-            st.warning(f"تعذّر حساب التشابه: {exc}")
-            return
 
-    payload = st.session_state.get(f"sim_report_{token}")
-    if not payload:
-        return
-    st.caption(
-        f"العارض: {payload.get('renderer')} · متوسط الدرجة: {float(payload.get('mean') or 0):.1f}"
-    )
-    for warning in payload.get("warnings") or []:
-        st.caption(warning)
-    pages = payload.get("pages") or []
-    page_numbers = [int(p["number"]) for p in pages]
-    if not page_numbers:
-        return
-    cols = st.columns(min(6, len(page_numbers)))
-    selected = st.selectbox(
-        "صفحة المعاينة",
-        options=page_numbers,
-        key=f"sim_page_{token}",
-    )
-    for index, page in enumerate(pages):
-        col = cols[index % len(cols)]
-        score = page.get("score")
-        color = _score_color(score, float(page.get("threshold") or 97))
-        with col:
-            st.markdown(
-                f"<div style='border:2px solid {color};padding:0.35rem;border-radius:6px;"
-                f"text-align:center;font-size:0.85rem'>ص {page['number']}<br>"
-                f"<b style='color:{color}'>{float(score or 0):.0f}</b></div>",
-                unsafe_allow_html=True,
-            )
-    page_info = next((p for p in pages if int(p["number"]) == int(selected)), None)
-    if not page_info:
-        return
-    out = Path(payload["out"])
-    pdf_img = out / f"page-{int(selected):03d}-pdf.png"
-    docx_img = out / f"page-{int(selected):03d}-docx.png"
-    diff_img = out / f"page-{int(selected):03d}-diff.png"
-    show_diff = st.toggle("إظهار فروقات (diff)", value=False, key=f"sim_diff_{token}_{selected}")
-    left, right = st.columns(2)
-    with left:
-        st.caption("المصدر PDF")
-        if pdf_img.is_file():
-            st.image(str(pdf_img), use_container_width=True)
-    with right:
-        st.caption("وورد بعد الطباعة" + (" + diff" if show_diff else ""))
-        img = diff_img if show_diff and diff_img.is_file() else docx_img
-        if img.is_file():
-            st.image(str(img), use_container_width=True)
-    place = page_info.get("placement") or {}
-    st.caption(
-        f"درجة {page_info.get('score')} · "
-        f"إزاحة وسيطة {place.get('median_shift_pt')}pt · "
-        f"≤1pt {place.get('pct_within_1pt')}% · ≤2pt {place.get('pct_within_2pt')}%"
-    )
-    mode = st.selectbox(
-        "إعادة تحويل الصفحة",
-        options=["", "faithful", "hybrid", "editable", "ocr_spans", "alt_tables", "picture"],
-        format_func=lambda m: {
-            "": "بحث تلقائي عن أفضل وضع",
-            "faithful": "faithful",
-            "hybrid": "hybrid (faithful + إصلاح RTL)",
-            "editable": "editable",
-            "ocr_spans": "OCR للمقاطع التالفة",
-            "alt_tables": "جداول بديلة (editable)",
-            "picture": "الصفحة كصورة (غير قابل للتحرير)",
-        }.get(m, m),
-        key=f"sim_mode_{token}_{selected}",
-    )
-    target = st.number_input(
-        "الدرجة المستهدفة",
-        min_value=50.0,
-        max_value=100.0,
-        value=float(page_info.get("threshold") or 97.0),
-        key=f"sim_target_{token}_{selected}",
-    )
-    rec_col, undo_col, accept_col = st.columns(3)
-    with rec_col:
-        do_rec = st.button("إعادة التحويل", key=f"sim_reconvert_{token}_{selected}", width="stretch")
-    with undo_col:
-        do_undo = st.button("تراجع", key=f"sim_undo_{token}_{selected}", width="stretch")
-    with accept_col:
-        do_accept = st.button("قبول الصفحة", key=f"sim_accept_{token}_{selected}", width="stretch")
-    if not (do_rec or do_undo or do_accept):
-        return
-    try:
-        from core import similarity
-        from core.project_state import load_project, save_project
+@st.cache_data(show_spinner=False, max_entries=64)
+def _page_png(pdf_bytes: bytes, page: int, width_px: int = 900) -> bytes | None:
+    import fitz
 
-        pdf_path = persist / "source.pdf"
-        docx_path = persist / "result.docx"
-        project_path = Path(payload["project"])
-        pdf_path.write_bytes(result["pdf"])
-        docx_path.write_bytes(result["bytes"])
-        if do_accept:
-            project = load_project(project_path)
-            choice = project.page(int(selected))
-            choice.accepted = True
-            choice.needs_review = False
-            save_project(project, project_path)
-            st.toast(f"تم قبول الصفحة {selected}")
-        elif do_undo:
-            ok = similarity.undo_reconvert(pdf_path, docx_path, int(selected), project_path)
-            if ok:
-                result["bytes"] = docx_path.read_bytes()
-                st.toast("تم التراجع عن إعادة التحويل")
-            else:
-                st.caption("لا يوجد تراجع لهذه الصفحة")
-        else:
-            before = float(page_info.get("score") or 0)
-            rec = similarity.reconvert_page(
-                pdf_path,
-                docx_path,
-                int(selected),
-                mode=mode or None,
-                target=float(target),
-                project_path=project_path,
-                out_dir=persist / "trials",
-            )
-            result["bytes"] = docx_path.read_bytes()
-            st.toast(
-                f"الصفحة {selected}: {before:.1f} → {rec.score:.1f} ({rec.mode})"
-                + (" · تحتاج مراجعة" if rec.needs_review else "")
-            )
-        st.session_state[_WORD_RESULT] = result
-        st.session_state.pop(f"sim_report_{token}", None)
-        st.rerun()
-    except Exception as exc:
-        st.error(f"تعذّر تعديل الصفحة: {exc}")
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
+        if page < 1 or page > document.page_count:
+            return None
+        leaf = document[page - 1]
+        zoom = width_px / max(1.0, float(leaf.rect.width))
+        return leaf.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False).tobytes("png")
+
+
+def _page_count(pdf_bytes: bytes) -> int:
+    import fitz
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as document:
+        return document.page_count
+
+
+def _word_visual_preview(result: dict) -> None:
+    """Each Word page as Word shows it, beside the PDF page, before the download."""
+    docx_bytes = result.get("bytes")
+    pdf_bytes = result.get("pdf")
+    if not docx_bytes:
+        return
+    st.markdown('<div class="section-label">معاينة قبل التنزيل</div>', unsafe_allow_html=True)
+    with st.spinner("جارٍ تجهيز المعاينة…"):
+        printed, renderer = _word_render_pdf(docx_bytes)
+    if not printed:
+        st.caption("المعاينة تحتاج Microsoft Word أو LibreOffice على هذا الجهاز.")
+        return
+    word_pages = _page_count(printed)
+    pdf_pages = _page_count(pdf_bytes) if pdf_bytes else 0
+    if word_pages < 1:
+        return
+    token = st.session_state.get(_WORD_TOKEN) or "word"
+    key = f"word_preview_page_{token}"
+    current = int(st.session_state.get(key, 1))
+    current = min(max(current, 1), word_pages)
+    back, label, forward = st.columns([1, 3, 1])
+    with back:
+        if st.button("السابقة", key=f"{key}_back", width="stretch", disabled=current <= 1):
+            current -= 1
+    with forward:
+        if st.button("التالية", key=f"{key}_next", width="stretch", disabled=current >= word_pages):
+            current += 1
+    with label:
+        current = st.select_slider(
+            "صفحة",
+            options=list(range(1, word_pages + 1)),
+            value=current,
+            key=f"{key}_slider_{current}",
+            label_visibility="collapsed",
+            format_func=lambda number: f"صفحة {number} من {word_pages}",
+        )
+    st.session_state[key] = current
+    view = st.segmented_control(
+        "طريقة العرض",
+        options=["side", "word"],
+        format_func=lambda item: "بجانب الأصل" if item == "side" else "الوورد بحجم كبير",
+        default="side",
+        key=f"{key}_view",
+        label_visibility="collapsed",
+    )
+    word_caption = "ملف الوورد" + (" (كما يعرضه Word)" if renderer == "word" else " (عرض LibreOffice)")
+    if view == "word":
+        st.caption(word_caption)
+        image = _page_png(printed, current, 1400)
+        if image:
+            st.image(image, width="stretch")
+    else:
+        left, right = st.columns(2)
+        with right:
+            st.caption(word_caption)
+            image = _page_png(printed, current)
+            if image:
+                st.image(image, width="stretch")
+        with left:
+            st.caption("الأصل PDF")
+            if pdf_bytes and current <= pdf_pages:
+                image = _page_png(pdf_bytes, current)
+                if image:
+                    st.image(image, width="stretch")
+            elif pdf_bytes:
+                st.caption("ملف الوورد أطول من الـ PDF بصفحة أو أكثر.")
+    if pdf_pages and word_pages != pdf_pages:
+        st.caption(f"الـ PDF {pdf_pages} صفحة، والوورد {word_pages} صفحة.")
 
 
 def _show_word_result() -> None:
@@ -1249,7 +1027,10 @@ def _show_word_result() -> None:
         st.warning("بقيت بعض الصفحات خارج المستند:\n\n" + "\n".join(f"• {item}" for item in skipped))
     retries = list(counts.get("retries") or [])
     if retries:
-        st.info("أُعيدت قراءة بعض الصفحات قبل الحفظ:\n\n" + "\n".join(f"• {item}" for item in retries))
+        # The reader's own notes (which reader took each page, tables found):
+        # useful when a page looks wrong, noise otherwise.
+        with st.expander("تفاصيل تقنية عن القراءة", expanded=False):
+            st.caption("\n\n".join(f"• {item}" for item in retries))
     review = list(counts.get("review") or [])
     if review:
         # Pages whose words the converter could not all match with the PDF.
@@ -1258,8 +1039,7 @@ def _show_word_result() -> None:
             item = item.replace("Page ", "صفحة ").replace(" of its words found", " من كلماتها وُجدت").replace("check:", "راجع:")
             lines.append(f"• {item}")
         st.warning("صفحات يُستحسن مراجعتها (قد تكون فيها كلمات غير دقيقة):\n\n" + "\n".join(lines))
-    _word_page_tools(result)
-    _word_similarity_preview(result)
+    _word_visual_preview(result)
     st.download_button(
         "تنزيل ملف وورد",
         data=result["bytes"],
@@ -1270,23 +1050,6 @@ def _show_word_result() -> None:
         key="word_download",
         icon=":material/download:",
         icon_position="right",
-    )
-    try:
-        lines = _word_preview(result["bytes"])
-    except Exception:
-        st.caption("الملف جاهز للتنزيل. تعذّر رسم معاينة النص.")
-        return
-    if not lines:
-        st.caption("النص الظاهر قليل. الجداول والصور داخل الملف نفسه.")
-        return
-    body = []
-    for text, heading in lines:
-        tag = "h4" if heading else "p"
-        body.append(f"<{tag}>{html.escape(text)}</{tag}>")
-    st.markdown(
-        '<div class="section-label">معاينة النص</div>'
-        f'<div class="preview">{"".join(body)}</div>',
-        unsafe_allow_html=True,
     )
 
 
