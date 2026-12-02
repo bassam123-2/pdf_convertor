@@ -1563,10 +1563,17 @@ def _write_cells(
     result: dict,
     changes: list[tuple[dict, str]],
     *,
-    reclassify: bool = True,
+    reclassify: bool = False,
     learn: bool = True,
 ) -> list[dict]:
-    """Write the chosen text into the listed cells. One undo step covers the batch."""
+    """
+    Write the chosen text into the listed cells. One undo step covers the batch.
+
+    A reviewed cell leaves the queue through the done lists; the cells are
+    not classified again (that pass reads every row and every crop and was
+    what made each answer slow). Bulk tools that change many rows at once
+    ask for `reclassify=True`.
+    """
     rows = result.get("rows") or []
     columns = list(result.get("columns") or [])
     notes_at = _notes_column(columns)
@@ -1747,7 +1754,7 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
     st.caption(f"{len(pairs)} قراءة متفق عليها بين قراءتين. الاستثناءات ليست في هذا الزر.")
     if st.button("قبول كل القراءات الآمنة", type="primary", key="accept_all_clips", width="stretch"):
         started = time.perf_counter()
-        written = _write_cells(result, [(item, value) for item, value in pairs])
+        written = _write_cells(result, [(item, value) for item, value in pairs], reclassify=True)
         result["review_cursor"] = 0
         _mark_action(
             result,
@@ -1755,7 +1762,7 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
             [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written],
         )
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
     frame = pd.DataFrame(
         [
             {
@@ -1791,7 +1798,7 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
             st.warning("لم يُحدَّد صف.")
             return
         started = time.perf_counter()
-        written = _write_cells(result, picked)
+        written = _write_cells(result, picked, reclassify=True)
         result["review_cursor"] = 0
         _mark_action(
             result,
@@ -1799,7 +1806,7 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
             [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written],
         )
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
 
 
 def _shown_value(item: dict) -> str:
@@ -1965,7 +1972,7 @@ def _advance(result: dict, item: dict, new_value: str | None) -> None:
         [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written],
     )
     st.session_state[_EXCEL_RESULT] = result
-    st.rerun()
+    _rerun_review()
 
 
 def _vision_log_path() -> Path:
@@ -2138,7 +2145,7 @@ def _finish_yellow(result: dict, item: dict, new_value: str) -> None:
         [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written],
     )
     st.session_state[_EXCEL_RESULT] = result
-    st.rerun()
+    _rerun_review()
 
 
 def _review_one(result: dict, items: list[dict]) -> None:
@@ -2194,7 +2201,7 @@ def _review_one(result: dict, items: list[dict]) -> None:
         if back:
             result["red_asking"] = ""
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
         return
     yes_col, no_col = st.columns(2)
     with yes_col:
@@ -2206,7 +2213,7 @@ def _review_one(result: dict, items: list[dict]) -> None:
     if no:
         result["red_asking"] = identity
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
 
 
 def _follow_up(result: dict) -> None:
@@ -2232,7 +2239,7 @@ def _follow_up(result: dict) -> None:
             [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written],
         )
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
 
 
 def _accepted_tiers(result: dict, tiers: dict[str, list[dict]]) -> None:
@@ -2245,7 +2252,7 @@ def _accepted_tiers(result: dict, tiers: dict[str, list[dict]]) -> None:
         if st.button("قبول كل المتفق عليه", key="accept_green"):
             result["green_done"] = True
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
     if result.get("amber_done"):
         _big(f"مقبول: {len(amber)} خلية.", 18)
         return
@@ -2253,7 +2260,7 @@ def _accepted_tiers(result: dict, tiers: dict[str, list[dict]]) -> None:
     if amber and st.button("قبول كل المقبول", key="accept_amber"):
         result["amber_done"] = True
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
     if not sample:
         return
     with st.expander("عينة العنبر", expanded=False):
@@ -2485,7 +2492,6 @@ def _perform_accept(result: dict, cluster: dict, label: str) -> None:
     result["pending_undo"] = True
     result["cluster_scroll"] = True
     _save_review_session(result)
-    _ensure_workbook_build(result)
 
 
 def _undo_cluster(result: dict) -> list[tuple[int, int, str]]:
@@ -2857,6 +2863,31 @@ def _start_report(result: dict, tiers: dict) -> None:
         st.caption(" · ".join(f"صفحة {item['page']}: {item['kind']}" for item in kinds))
 
 
+def _rerun_review() -> None:
+    """
+    Redraw after an answer. Inside the review, only the review is drawn
+    again, not the whole page (the header, the upload, the Word tab).
+    """
+    if st.session_state.get("_in_review"):
+        try:
+            st.rerun(scope="fragment")
+        except st.errors.StreamlitAPIException:
+            pass  # this run is the whole page (not a fragment rerun)
+    st.rerun()
+
+
+@st.fragment
+def _excel_review_area() -> None:
+    result = st.session_state.get(_EXCEL_RESULT)
+    if not isinstance(result, dict):
+        return
+    st.session_state["_in_review"] = True
+    try:
+        _excel_workspace(result)
+    finally:
+        st.session_state["_in_review"] = False
+
+
 def _excel_workspace(result: dict) -> None:
     """Upload is above this. Red cells are a contact sheet. Green and amber can be accepted together."""
     if result.get("done_note"):
@@ -2870,7 +2901,7 @@ def _excel_workspace(result: dict) -> None:
         st.progress(0.35)
         result["bulk_wait"] = False
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
     tiers = _tiers(result)
     items = list(tiers["red"])
     facts = banner_facts(list(result.get("validation") or []), len(items))
@@ -2899,7 +2930,7 @@ def _excel_workspace(result: dict) -> None:
                     result["red_cursor"] = index
                     break
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
     _accepted_tiers(result, tiers)
     _follow_up(result)
     yellow = list(tiers.get("yellow") or [])
@@ -2929,7 +2960,7 @@ def _excel_workspace(result: dict) -> None:
         _mark_action(result, started, restored)
         st.session_state[_EXCEL_RESULT] = result
         st.toast(f"أُلغي تعديل {len(restored)} خلية خلال {result['last_ms']} مللي ثانية")
-        st.rerun()
+        _rerun_review()
     _download_excel(result)
     if result.get("last_ms") is not None:
         st.caption(f"آخر إجراء: {int(result['last_ms'])} مللي ثانية")
@@ -2978,7 +3009,7 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
             with buttons[index]:
                 if st.button(suggestion, key=f"suggest_{field_key}_clip_{index}", width="stretch"):
                     st.session_state[field_key] = suggestion
-                    st.rerun()
+                    _rerun_review()
                 if reason:
                     st.caption(reason)
     if neighbours:
@@ -2988,7 +3019,7 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
             with buttons[index]:
                 if st.button(suggestion, key=f"suggest_{field_key}_near_{index}", width="stretch"):
                     st.session_state[field_key] = suggestion
-                    st.rerun()
+                    _rerun_review()
                 if reason:
                     st.caption(reason)
     if others:
@@ -2997,7 +3028,7 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
             with buttons[index]:
                 if st.button(suggestion, key=f"suggest_{field_key}_other_{index}", width="stretch"):
                     st.session_state[field_key] = suggestion
-                    st.rerun()
+                    _rerun_review()
                 if reason:
                     st.caption(reason)
     typed = st.text_input("أو اكتب القيمة", key=field_key)
@@ -3015,7 +3046,7 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
             st.warning("اختر اقتراحاً أو اكتب قيمة. التخطي يترك الخلية كما هي.")
         else:
             current_key = (int(item["row_index"]), str(item["field"]))
-            written = _write_cells(result, [(item, chosen)])
+            written = _write_cells(result, [(item, chosen)], reclassify=True)
             fresh = _issues(result)
             keys = [(int(entry["row_index"]), str(entry["field"])) for entry in fresh]
             if current_key in keys:
@@ -3024,7 +3055,7 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
                 result["review_cursor"] = min(cursor, max(len(fresh) - 1, 0))
             _mark_action(result, started, [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written])
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
     if skip:
         started = time.perf_counter()
         if cursor >= len(items) - 1:
@@ -3034,11 +3065,11 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
             result["review_cursor"] = cursor + 1
         _mark_action(result, started)
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
     if close:
         result["review_open"] = False
         st.session_state[_EXCEL_RESULT] = result
-        st.rerun()
+        _rerun_review()
 
 
 def _bulk_panel(result: dict, items: list[dict]) -> None:
@@ -3096,7 +3127,7 @@ def _bulk_panel(result: dict, items: list[dict]) -> None:
                 ]
                 result["bulk_wait"] = True
                 st.session_state[_EXCEL_RESULT] = result
-                st.rerun()
+                _rerun_review()
         pending = list(result.get("bulk_pending") or [])
         if pending:
             preview = pd.DataFrame(
@@ -3129,21 +3160,22 @@ def _bulk_panel(result: dict, items: list[dict]) -> None:
                 written = _write_cells(
                     result,
                     [(item, item["after"]) for item in pending],
+                    reclassify=True,
                 )
                 result["bulk_pending"] = []
                 _mark_action(result, started, [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written])
                 st.session_state[_EXCEL_RESULT] = result
-                st.rerun()
+                _rerun_review()
             if cancel:
                 result["bulk_pending"] = []
                 st.session_state[_EXCEL_RESULT] = result
-                st.rerun()
+                _rerun_review()
             with undo_col:
                 if result.get("undo") and st.button("تراجع", key="bulk_undo", width="stretch"):
                     _undo_last(result)
                     result["bulk_pending"] = []
                     st.session_state[_EXCEL_RESULT] = result
-                    st.rerun()
+                    _rerun_review()
 
 
 def _workbook_snapshot(result: dict) -> dict:
@@ -3166,54 +3198,6 @@ def _workbook_snapshot(result: dict) -> dict:
         "developer": bool(result.get("developer")),
         "audit": [dict(item) for item in (result.get("audit") or []) if isinstance(item, dict)],
     }
-
-
-def _ensure_workbook_build(result: dict) -> dict:
-    """Start the workbook when review opens. A later edit starts it again."""
-    revision = int(result.get("revision") or 0)
-    serial = int(result.get("edit_serial") or 0)
-    holder = st.session_state.get("_excel_bg")
-    if (
-        isinstance(holder, dict)
-        and holder.get("revision") == revision
-        and holder.get("serial") == serial
-        and holder.get("developer") == bool(result.get("developer"))
-        and (holder.get("running") or holder.get("ready"))
-    ):
-        return holder
-    snapshot = _workbook_snapshot(result)
-    holder = {
-        "ready": False,
-        "running": True,
-        "bytes": b"",
-        "error": "",
-        "revision": revision,
-        "serial": serial,
-        "developer": bool(result.get("developer")),
-        "started": time.perf_counter(),
-    }
-
-    def work() -> None:
-        started = time.perf_counter()
-        try:
-            snapshot["validation"] = validate_register(
-                snapshot["columns"],
-                snapshot["rows"],
-                snapshot["page_numbers"],
-                snapshot["stated_total"],
-                snapshot["printed_groups"],
-                snapshot["detected_pages"],
-            )
-            holder["bytes"] = _rebuild_excel_bytes(snapshot)
-            holder["seconds"] = round(time.perf_counter() - started, 2)
-        except Exception as exc:
-            holder["error"] = str(exc)
-        holder["ready"] = True
-        holder["running"] = False
-
-    st.session_state["_excel_bg"] = holder
-    threading.Thread(target=work, daemon=True).start()
-    return holder
 
 
 def _prepare_download(result: dict) -> None:
@@ -3240,41 +3224,77 @@ def _prepare_download(result: dict) -> None:
 
 
 def _download_excel(result: dict) -> None:
-    holder = _ensure_workbook_build(result)
-    ready = bool(holder.get("ready") and holder.get("bytes") and not holder.get("error"))
-    if holder.get("error"):
-        st.error(holder["error"])
-    if not ready:
-        recent = [int(item) for item in (result.get("action_ms") or [])]
-        average = int(sum(recent) / len(recent)) if recent else 2500
-        seconds = max(1, round(average / 1000))
-        st.info(f"جاري الحفظ… (حوالي {ui_text(seconds)} ثانية)")
-        started_at = float(holder.get("started") or time.perf_counter())
-        holder["started"] = started_at
-        st.progress(min(0.95, (time.perf_counter() - started_at) / max(1.0, seconds)))
+    """
+    One download button. The workbook is built when it is pressed, from the
+    table as it is then: a correction costs nothing but the change itself.
+    """
+    snapshot_key = (int(result.get("revision") or 0), int(result.get("edit_serial") or 0), bool(result.get("developer")))
 
-        @st.fragment(run_every=1)
-        def _refresh_download() -> None:
-            current = st.session_state.get("_excel_bg") or {}
-            if current.get("ready"):
-                st.rerun(scope="app")
+    # The download runs on its own thread, where the page's session state is
+    # not there: the built file is kept in a plain dict this closure holds.
+    if len(_EXCEL_BUILT) > 8 and id(result) not in _EXCEL_BUILT:
+        _EXCEL_BUILT.clear()
+    built = _EXCEL_BUILT.setdefault(id(result), {})
 
-        _refresh_download()
+    def build() -> bytes:
+        if built.get("key") == snapshot_key and built.get("bytes"):
+            return built["bytes"]
+        snapshot = _workbook_snapshot(result)
+        snapshot["validation"] = validate_register(
+            snapshot["columns"],
+            snapshot["rows"],
+            snapshot["page_numbers"],
+            snapshot["stated_total"],
+            snapshot["printed_groups"],
+            snapshot["detected_pages"],
+        )
+        data = _rebuild_excel_bytes(snapshot)
+        built.clear()
+        built.update({"key": snapshot_key, "bytes": data})
+        return data
+
+    if _DOWNLOAD_TAKES_CALLABLE:
+        st.download_button(
+            "تنزيل ملف إكسل",
+            data=build,
+            file_name=result.get("name") or "tables.xlsx",
+            mime=_EXCEL_MIME,
+            type="primary",
+            width="stretch",
+            key="excel_download",
+        )
+        st.caption("الملف يُبنى عند الضغط على التنزيل، بكل التصحيحات حتى الآن.")
         return
-    result["bytes"] = holder["bytes"]
-    result["dirty"] = False
-    seconds = holder.get("seconds")
-    if seconds is not None:
-        _big(f"تجهّز الملف خلال {seconds} ثانية", 18)
-    st.download_button(
-        "تنزيل ملف إكسل",
-        data=holder.get("bytes") or b"",
-        file_name=result.get("name") or "tables.xlsx",
-        mime=_EXCEL_MIME,
-        type="primary",
-        width="stretch",
-        key="excel_download",
-    )
+    # Older Streamlit: the file is prepared on request, then downloaded.
+    if built.get("key") == snapshot_key and built.get("bytes"):
+        st.download_button(
+            "تنزيل ملف إكسل",
+            data=built["bytes"],
+            file_name=result.get("name") or "tables.xlsx",
+            mime=_EXCEL_MIME,
+            type="primary",
+            width="stretch",
+            key="excel_download",
+        )
+        return
+    if st.button("تجهيز ملف الإكسل للتنزيل", type="primary", width="stretch", key="excel_prepare"):
+        with st.spinner("جارٍ بناء ملف الإكسل…"):
+            build()
+        _rerun_review()
+
+
+# Built workbooks per review session (one entry per open result).
+_EXCEL_BUILT: dict[int, dict] = {}
+
+
+def _download_takes_callable() -> bool:
+    try:
+        return "callable" in (st.download_button.__doc__ or "").split("file_name")[0]
+    except Exception:
+        return False
+
+
+_DOWNLOAD_TAKES_CALLABLE = _download_takes_callable()
 
 
 def _timing_rows(events: list[dict]) -> list[tuple[str, float]]:
@@ -3345,7 +3365,7 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
         if bool(developer) != bool(result.get("developer")):
             result["developer"] = bool(developer)
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
         timings = list(result.get("timings") or [])
         if timings:
             st.caption("أوقات آخر استخراج بالثواني. قراءة الصفحات معاً هي الانتظار، ومجموع الصفحات قد يكون أكبر لأن العمل يتداخل.")
@@ -3365,7 +3385,7 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
             result.pop("review_cache", None)
             _mark_action(result, started, edits)
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
         st.caption("تصحيح التواريخ: يوحّد التاريخ المكتمل إلى YYYY-MM-DD ولا يخترع سنة ولا يبدّل تاريخاً خاطئاً.")
         if st.button("تصحيح التواريخ", key="excel_normalize_dates"):
             started = time.perf_counter()
@@ -3378,7 +3398,7 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
             result.pop("review_cache", None)
             _mark_action(result, started, edits)
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
         st.caption("إعادة قراءة صفحة: تعيد استخراج صفحة واحدة فقط، وتترك باقي الصفحات.")
         page_count = int(result.get("page_count") or 0) or max(pages or [1])
         mode = st.selectbox(
@@ -3403,7 +3423,7 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
                 result["dirty"] = True
                 status_box.update(label=f"اكتملت قراءة الصفحة {rescan_page}. الملف يُبنى عند التنزيل.", state="complete", expanded=False)
             st.session_state[_EXCEL_RESULT] = result
-            st.rerun()
+            _rerun_review()
         _data, _data_pages, excluded, excluded_pages = partition_rows(columns, rows, pages)
         st.caption("صفوف مستبعدة: ترويسات وفراغات لا تُحسب ضمن المركبات.")
         if excluded:
@@ -3476,7 +3496,7 @@ def _show_excel_result() -> None:
                 key="excel_download_legacy",
             )
         return
-    _excel_workspace(result)
+    _excel_review_area()
 
 
 

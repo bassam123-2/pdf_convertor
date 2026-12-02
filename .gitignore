@@ -8,3 +8,4 @@ crash.log
 build/
 dist/
 vendor/
+.page_cache/
