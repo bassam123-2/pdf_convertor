@@ -430,3 +430,33 @@ def test_a_confirmed_crop_is_stored_and_can_be_deleted(tmp_path, monkeypatch):
     assert loaded and loaded[0][1] == "صدفي"
     clear_crop_library()
     assert crop_library_count() == 0
+
+
+def test_alike_cells_group_across_pages():
+    import numpy as np
+
+    from excel_review import cluster_review_items
+
+    ink = np.zeros((16, 32), dtype="float32")
+    ink[4:12, 6:26] = 1.0
+    items, crops = [], {}
+    for page, plate in ((2, "11458"), (2, "15346"), (5, "20011"), (9, "30022")):
+        item = {"page": page, "plate": plate, "field": "color", "value": "صدفي", "tier": "red"}
+        items.append(item)
+        crops[(str(page), plate, "color")] = ink
+    clusters = cluster_review_items(items, crops)
+    assert len(clusters) == 1
+    assert clusters[0]["pages"] == [2, 5, 9] and len(clusters[0]["members"]) == 4
+
+
+def test_a_word_in_pieces_is_not_cut():
+    import numpy as np
+
+    from page_images import _SCALE, tighten_window
+
+    page = np.full((int(40 * _SCALE), int(200 * _SCALE)), 255, dtype=np.uint8)
+    # "صد" and "في": two pieces of one word, 6 pt apart, inside the column.
+    page[int(10 * _SCALE):int(20 * _SCALE), int(60 * _SCALE):int(80 * _SCALE)] = 0
+    page[int(10 * _SCALE):int(20 * _SCALE), int(86 * _SCALE):int(96 * _SCALE)] = 0
+    left, right = tighten_window(page, 5, 25, (55.0, 100.0))
+    assert left <= 60 and right >= 96

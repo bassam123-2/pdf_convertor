@@ -187,6 +187,13 @@ def tighten_window(array: np.ndarray, top: float, bottom: float, guess: tuple[fl
         x += 2.0
     if start is not None:
         blobs.append((start, end))
+    # An Arabic word is often several pieces of ink: letters such as د, ر
+    # and و do not join the next letter ("صد" + "في" in صدفي). Every piece
+    # inside the guessed column belongs to the word; taking only the
+    # nearest piece cut the word in half.
+    inside = [blob for blob in blobs if guess[0] - 6.0 <= (blob[0] + blob[1]) / 2.0 <= guess[1] + 6.0]
+    if inside and max(blob[1] for blob in inside) - min(blob[0] for blob in inside) >= 8.0:
+        return (min(blob[0] for blob in inside) - 1.5, max(blob[1] for blob in inside) + 1.5)
     merged: list[list[float]] = []
     for blob in blobs:
         if merged and blob[0] - merged[-1][1] <= 14.0 and blob[1] - merged[-1][0] <= 48.0:
@@ -277,6 +284,7 @@ def card_png(
     field: str,
     spans: dict,
     baselines: dict | None = None,
+    guessed: bool = False,
 ) -> bytes:
     """
     Plate column and the target cell, one row above and below dimmed.
@@ -286,7 +294,7 @@ def card_png(
     """
     if bank is None or not bank.ready or page not in bank.pages or y_value <= 0:
         return b""
-    cached = _PNG.get((bank.key, int(page), round(float(y_value), 2), field))
+    cached = _PNG.get((bank.key, int(page), round(float(y_value), 2), field, guessed))
     if cached is not None:
         return cached
     array = bank.pages[int(page)]
@@ -304,8 +312,12 @@ def card_png(
     if cell is None:
         cell = plate
     pitch = _pitch(baselines or {}, page, y_value)
-    top = max(0.0, band_top - pitch)
-    bottom = min(page_height, band_bottom + pitch)
+    # A row whose place was worked out from its neighbours (its plate was
+    # not read on the page) may be a row or two off: five rows are shown,
+    # none marked, so the right one can be found by its plate.
+    reach = 2.5 * pitch if guessed else pitch
+    top = max(0.0, band_top - reach)
+    bottom = min(page_height, band_bottom + reach)
     left = max(0.0, min(plate[0], cell[0]) - 4.0)
     right = min(page_width, max(plate[1], cell[1]) + 4.0)
     if right - left < 24:
@@ -323,10 +335,11 @@ def card_png(
     center1 = max(center0 + 4, min(chip.shape[0], center1))
     rgb = np.repeat(chip[:, :, None], 3, axis=2)
     dim = (rgb.astype("float32") * 0.42 + 255.0 * 0.58).astype("uint8")
-    if center0 > 0:
-        rgb[:center0] = dim[:center0]
-    if center1 < rgb.shape[0]:
-        rgb[center1:] = dim[center1:]
+    if not guessed:
+        if center0 > 0:
+            rgb[:center0] = dim[:center0]
+        if center1 < rgb.shape[0]:
+            rgb[center1:] = dim[center1:]
     image = Image.fromarray(rgb, "RGB")
     grow = 3.0
     image = image.resize((max(1, int(image.width * grow)), max(1, int(image.height * grow))), Image.Resampling.LANCZOS)
@@ -338,15 +351,19 @@ def card_png(
     box_right = (min(cell[1], right) - left) * _SCALE * grow
     box_top = center0 * grow
     box_bottom = center1 * grow
-    draw.rectangle(
-        [box_left, box_top, box_right, box_bottom],
-        outline=(176, 32, 32),
-        width=max(3, int(round(grow))),
-    )
+    if guessed:
+        # Only the column is marked: the row is the one with this plate.
+        draw.rectangle([box_left, 0, box_right, image.height - 1], outline=(214, 150, 40), width=max(2, int(round(grow)) - 1))
+    else:
+        draw.rectangle(
+            [box_left, box_top, box_right, box_bottom],
+            outline=(176, 32, 32),
+            width=max(3, int(round(grow))),
+        )
     output = io.BytesIO()
     image.save(output, format="PNG")
     payload = output.getvalue()
-    _PNG[(bank.key, int(page), round(float(y_value), 2), field)] = payload
+    _PNG[(bank.key, int(page), round(float(y_value), 2), field, guessed)] = payload
     if len(_PNG) > 48:
         _PNG.pop(next(iter(_PNG)))
     return payload

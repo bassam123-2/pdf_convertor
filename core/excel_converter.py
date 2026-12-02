@@ -8020,11 +8020,12 @@ def recover_arabic_columns(
                 y_value = float(stored) if stored else None
             if y_value is not None:
                 located[index] = float(y_value)
+        exact = set(located)
         for index in pending:
             if index in located:
                 continue
-            earlier = [item for item in located if item < index]
-            later = [item for item in located if item > index]
+            earlier = [item for item in exact if item < index]
+            later = [item for item in exact if item > index]
             if not earlier or not later:
                 continue
             before, after = max(earlier), min(later)
@@ -8037,6 +8038,10 @@ def recover_arabic_columns(
                 continue
             y_value = located[index]
             table.baseline_at[f"{page_number}|{plate}"] = float(y_value)
+            if index not in exact:
+                # Placed between its neighbours, not read on the page: the
+                # review shows the rows around it instead of a sure box.
+                table.baseline_at[f"guess|{page_number}|{plate}"] = 1.0
             top, bottom = _row_band_limits(y_value, plate_ys or [y_value], footer_y, height)
             for field, column in targets:
                 if column is None or field not in boxes:

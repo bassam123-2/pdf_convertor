@@ -1912,7 +1912,15 @@ def _card_image(result: dict, item: dict) -> bytes:
         return b""
     page = int(item["page"])
     spans = (result.get("column_spans") or {}).get(str(page)) or {}
-    return card_png(bank, page, _row_y(result, item), str(item.get("field") or ""), spans, result.get("baselines") or {})
+    return card_png(
+        bank, page, _row_y(result, item), str(item.get("field") or ""), spans, result.get("baselines") or {},
+        guessed=_row_guessed(result, item),
+    )
+
+
+def _row_guessed(result: dict, item: dict) -> bool:
+    """The row's place was worked out from its neighbours: its plate was not read on the page."""
+    return bool((result.get("baselines") or {}).get(f"guess|{int(item['page'])}|{item.get('plate')}"))
 
 
 def _prefetch_cards(result: dict, items: list[dict], cursor: int) -> None:
@@ -2115,6 +2123,8 @@ def _yellow_one(result: dict, items: list[dict]) -> None:
         image = _card_image(result, item)
         if image:
             st.image(image, width="stretch")
+            if _row_guessed(result, item):
+                st.caption(f"مكان هذا الصف تقديري: ابحث في الصورة عن اللوحة {item.get('plate')}، والعمود المؤطّر هو العمود المطلوب.")
     _big(f"{label} المقروء: {shown}", 26)
     _big(str(item.get("reason") or ""), 18)
     _vision_line(result, item)
@@ -2180,6 +2190,8 @@ def _review_one(result: dict, items: list[dict]) -> None:
         image = _card_image(result, item)
         if image:
             st.image(image, width="stretch")
+            if _row_guessed(result, item):
+                st.caption(f"مكان هذا الصف تقديري: ابحث في الصورة عن اللوحة {item.get('plate')}، والعمود المؤطّر هو العمود المطلوب.")
     _big(f"{label} المقروء: {shown}. صح؟", 26)
     _big(str(item.get("reason") or ""), 18)
     _vision_line(result, item)
@@ -2739,7 +2751,9 @@ def _paint_cluster(result: dict) -> None:
     _big(f"مجموعة {ui_text(cursor + 1)} من {ui_text(len(clusters))}", 22)
     _big(f"{field_label}: هذه كلها: {ui_text(label)}؟", 28)
     _big(
-        f"{ui_text(decision['count'])} خلية بنفس القراءة، صفحة {ui_text(cluster['page'])}.",
+        f"{ui_text(decision['count'])} خلية بنفس القراءة، "
+        + (f"صفحة {ui_text(cluster['page'])}." if len(cluster.get("pages") or [cluster["page"]]) <= 1
+           else "الصفحات " + "، ".join(ui_text(p) for p in cluster.get("pages") or []) + "."),
         18,
     )
     if outliers:
@@ -2789,6 +2803,14 @@ def _paint_cluster(result: dict) -> None:
         st.caption("أخرج الخلايا المختلفة، أو اعرض آخر الصفحة، قبل الحفظ.")
     if st.button(decision["label"], key=f"cluster_yes_{cluster['id']}", width="stretch", disabled=not decision["ready"]):
         _queue_accept(result, cluster, label)
+    picks = _cluster_picks(result, cluster, label)
+    if picks:
+        st.caption("أو كلها قيمة أخرى:")
+        slots = st.columns(len(picks))
+        for slot, value in zip(slots, picks):
+            with slot:
+                if st.button(value, key=f"cluster_pick_{cluster['id']}_{value}", width="stretch", disabled=not decision["ready"]):
+                    _queue_accept(result, cluster, value)
     typed = st.text_input("أو قيمة واحدة للخلايا بنفس القراءة", key=f"cluster_type_{cluster['id']}")
     typed_ready = bool(decision["ready"] and blank_text(typed))
     if st.button(
@@ -2798,6 +2820,37 @@ def _paint_cluster(result: dict) -> None:
         disabled=not typed_ready,
     ):
         _queue_accept(result, cluster, blank_text(typed))
+
+
+def _cluster_picks(result: dict, cluster: dict, label: str, limit: int = 4) -> list[str]:
+    """
+    One-click values for a whole group: the readings of its look-alike
+    cells first (a group read as empty whose crops say صدفي), then the
+    column's most common values.
+    """
+    field = str(cluster.get("field") or "")
+    seen = {blank_text(label).replace("\u200e", "") or "فارغة"}
+    picks: list[str] = []
+    for member in cluster.get("outliers") or []:
+        value = blank_text(member.get("value")).replace("\u200e", "")
+        if value and value not in seen and not re.search(r"[!?؟]", value):
+            seen.add(value)
+            picks.append(value)
+    columns = list(result.get("columns") or [])
+    index = _vehicle_field_at(columns).get(field)
+    if index is not None:
+        counts: dict[str, int] = {}
+        for row in result.get("rows") or []:
+            value = blank_text(row[index] if index < len(row) else "")
+            if value:
+                counts[value] = counts.get(value, 0) + 1
+        for value, _count in sorted(counts.items(), key=lambda pair: -pair[1]):
+            if value not in seen:
+                seen.add(value)
+                picks.append(value)
+            if len(picks) >= limit:
+                break
+    return picks[:limit]
 
 
 def _run_cluster_job(result: dict, job: dict) -> None:

@@ -883,7 +883,9 @@ def cluster_review_items(items: list[dict], crops: dict[tuple[str, str, str], ob
         import numpy as np
 
         array = np.asarray(image, dtype="float32")
-        by_column.setdefault((str(item.get("page")), field), []).append(
+        # The whole file at once: the same word in the same type looks alike
+        # on every page, and one answer should cover all of it.
+        by_column.setdefault(("all", field), []).append(
             {
                 "item": item,
                 "image": array,
@@ -898,10 +900,12 @@ def cluster_review_items(items: list[dict], crops: dict[tuple[str, str, str], ob
         for number, group in enumerate(groups):
             chosen = [member["item"] for member in group]
             label = _cluster_label([member["text"] for member in group])
+            pages = sorted({int(member["item"].get("page") or 0) for member in group})
             clusters.append(
                 {
-                    "id": f"{page}|{field}|{label}|{number}|{chosen[0].get('plate')}",
-                    "page": int(page) if str(page).isdigit() else page,
+                    "id": f"{page}|{field}|{label}|{number}|{chosen[0].get('page')}|{chosen[0].get('plate')}",
+                    "page": pages[0] if pages else 0,
+                    "pages": pages,
                     "field": field,
                     "label": label,
                     "members": chosen,
