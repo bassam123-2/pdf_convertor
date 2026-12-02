@@ -1463,18 +1463,30 @@ def _fit_lines_to_boxes(lines: list) -> None:
         from core.docx_converter import output_fonts
         from core.flow_layout import _advances
 
-        family = output_fonts()[1] or "Times New Roman"
+        # Latin letters are written in the Latin font (Arial), Arabic in the
+        # Arabic one: each is measured in its own. Measured in the Arabic
+        # font, Latin labels came out too large and wrapped ("User Name:"
+        # showed "User").
+        latin_family, family = output_fonts()
+        family = family or "Times New Roman"
         advances = _advances(family) or _advances("Times New Roman")
+        latin_advances = _advances(latin_family or "Arial") or advances
     except Exception:
         advances = None
+        latin_advances = None
     for line in lines:
         base = float(line.size or 9)
         size = base
         text = (line.text or "").strip()
         if advances and text:
             default = advances.get("\u0628", 0.5)
+            latin_default = (latin_advances or advances).get("n", 0.55)
             joined = _joined_ratio(family)
-            em = sum(advances.get(char, default) * (joined if _is_arabic(char) else 1.0) for char in text)
+            em = sum(
+                advances.get(char, default) * joined if _is_arabic(char)
+                else (latin_advances or advances).get(char, latin_default)
+                for char in text
+            )
             if em > 0:
                 size = min(base * 1.15, (line.x1 - line.x0) / em * 0.95)
         line.size = round(max(5.0, size) * 2) / 2

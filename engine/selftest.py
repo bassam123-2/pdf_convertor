@@ -170,12 +170,33 @@ def _picture_reading() -> str:
     return joined
 
 
+def _paddle() -> str:
+    """The first scan reader: models found, ONNX Runtime loads, one line read."""
+    import fitz
+
+    from core import paddle_ocr
+
+    if not paddle_ocr.available():
+        raise RuntimeError(f"PaddleOCR not available (models: {paddle_ocr.models_dir()})")
+    document = fitz.open()
+    page = document.new_page(width=300, height=80)
+    page.insert_text((20, 50), "Invoice 12345", fontsize=24)
+    png = page.get_pixmap(dpi=150).tobytes("png")
+    document.close()
+    words = paddle_ocr.read(png, "en") or []
+    text = " ".join(word.text for word in words)
+    if "12345" not in text:
+        raise RuntimeError(f"read {text!r}")
+    return text
+
+
 def run(report_path: str = "") -> int:
     results: list = []
     _check("modules", results, _modules)
     _check("libraries", results, _libraries)
     _check("tesseract", results, _tesseract)
     _check("windows_ocr", results, _windows_ocr)
+    _check("paddle_ocr", results, _paddle)
     _check("convert", results, _convert)
     _check("picture_reading", results, _picture_reading)
     from engine.version import VERSION

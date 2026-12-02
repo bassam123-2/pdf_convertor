@@ -72,6 +72,8 @@ datas = [
     ("packaging/icon.ico", "packaging"),
     ("packaging/UPDATE.txt", "."),
     (str(VENDOR / "tessdata"), "tesseract/tessdata"),
+    # PaddleOCR models (detector, Arabic and English recognisers): the first reader of scans.
+    ("ocr_models", "ocr_models"),
 ]
 binaries = [(str(path), "tesseract") for path in VENDOR.glob("*.dll")]
 binaries.append((str(VENDOR / "tesseract.exe"), "tesseract"))
@@ -82,7 +84,7 @@ binaries.append((str(VENDOR / "tesseract.exe"), "tesseract"))
 hiddenimports = ["excel_review", "page_images", "desktop_review", "multiprocessing", "tkinter", "tkinter.ttk", "tkinter.messagebox"]
 for package in ("core", "engine", "utils"):
     hiddenimports += collect_submodules(package)
-for package in ("fontTools", "img2table", "pdfplumber", "pdfminer", "docx", "openpyxl", "thefuzz", "rapidfuzz", "winrt"):
+for package in ("fontTools", "img2table", "pdfplumber", "pdfminer", "docx", "openpyxl", "thefuzz", "rapidfuzz", "winrt", "rapidocr", "onnxruntime", "omegaconf", "shapely", "pyclipper"):
     try:
         hiddenimports += [name for name in collect_submodules(package) if ".tests" not in name]
     except Exception:
@@ -94,7 +96,7 @@ hiddenimports += [
 
 # Data files libraries read at run time: Word's blank template, the PDF
 # character maps, Streamlit's page, the fonts' metric tables.
-for package in ("streamlit", "altair", "docx", "pdfminer", "fontTools", "img2table", "openpyxl", "pypdfium2_raw"):
+for package in ("streamlit", "altair", "docx", "pdfminer", "fontTools", "img2table", "openpyxl", "pypdfium2_raw", "rapidocr", "omegaconf"):
     try:
         datas += collect_data_files(package)
     except Exception:
@@ -103,7 +105,7 @@ for package in ("streamlit", "altair", "docx", "pdfminer", "fontTools", "img2tab
 # the "parts" folder must exist on disk for that path to resolve.
 datas += collect_data_files("docx", include_py_files=True)
 binaries += collect_dynamic_libs("streamlit")
-for package in ("cv2", "pypdfium2", "pypdfium2_raw"):
+for package in ("cv2", "pypdfium2", "pypdfium2_raw", "onnxruntime", "shapely", "pyclipper"):
     try:
         binaries += collect_dynamic_libs(package)
     except Exception:
@@ -112,7 +114,7 @@ for package in ("cv2", "pypdfium2", "pypdfium2_raw"):
 for distribution in (
     "streamlit", "altair", "pandas", "pyarrow", "pillow", "pymupdf", "pdfplumber", "pdfminer.six",
     "python-docx", "openpyxl", "fonttools", "img2table", "opencv-contrib-python", "pypdfium2",
-    "numpy", "thefuzz", "rapidfuzz",
+    "numpy", "thefuzz", "rapidfuzz", "rapidocr", "onnxruntime", "omegaconf", "shapely",
 ):
     try:
         datas += copy_metadata(distribution)

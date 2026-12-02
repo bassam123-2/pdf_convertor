@@ -623,3 +623,55 @@ def test_form_check_box_is_a_word_check_box():
 
     xml = _check_paragraph(True, 10)
     assert "w14:checkbox" in xml and 'w14:val="1"' in xml and "☒" in xml
+
+
+def test_paddle_date_pieces_are_joined_in_reading_order():
+    from core.paddle_ocr import PaddleWord as W, _join_dates
+
+    words = [
+        W("Invoice", 10, 10, 60, 30, 99), W("12345", 70, 11, 120, 31, 99),
+        W("2028", 147, 616, 235, 640, 100), W("03", 249, 619, 301, 640, 99),
+        W("- 23", 293, 622, 350, 642, 94), W("2025", 554, 623, 638, 645, 100),
+    ]
+    assert [w.text for w in _join_dates(words)] == ["Invoice", "12345", "2028-03-23", "2025"]
+
+
+def test_paddle_plate_cut_in_two_overlapping_boxes_is_joined():
+    from core.paddle_ocr import PaddleWord as W, _join_dates, _join_number_pieces
+
+    words = [W("23", 989, 568, 1027, 597, 100), W("109", 1111, 570, 1174, 596, 100), W("74", 1162, 568, 1213, 599, 100),
+             W("2028", 147, 616, 235, 640, 100), W("03", 236, 619, 280, 640, 99), W("23", 281, 622, 330, 642, 94)]
+    assert [w.text for w in _join_number_pieces(_join_dates(words))] == ["23", "10974", "2028-03-23"]
+
+
+def test_purpose_matches_without_dots_and_footer_is_not_a_vehicle():
+    from core.excel_converter import _is_separator_vehicle, _purpose_token
+
+    assert _purpose_token(["خصوضي"]) == "خصوصي"
+    assert _purpose_token(["نفل خاص"]) == "نقل خاص"
+    assert _purpose_token(["تويوتا"]) == "" and _purpose_token(["صدفي"]) == ""
+    assert _is_separator_vehicle({"plate": "", "make": "الوقت", "color": "08.47.42", "date": "2026-04-06"})
+
+
+def test_group_purpose_printed_low_goes_to_first_row():
+    from core.excel_converter import _NONDATA_BREAK, ExtractedTable, _fill_purpose_down
+
+    columns = ["غرض الترخيص", "رقم اللوحة", "ملاحظات"]
+    rows = [["باص خاص", "11111", ""], ["", "11112", ""], ["", "", _NONDATA_BREAK], ["", "22221", ""], ["خصوصي", "22222", ""], ["", "22223", ""]]
+    table = ExtractedTable(columns, rows, [], [1] * len(rows))
+    _fill_purpose_down(table)
+    assert [row[0] for row in table.rows if row[1]] == ["باص خاص", "باص خاص", "خصوصي", "خصوصي", "خصوصي"]
+
+
+def test_blue_pen_word_is_handwriting_even_when_read_surely():
+    from core.arabic_fixer import _Atom
+    from core.form_objects import read_form
+
+    document = fitz.open()
+    page = document.new_page(width=300, height=120)
+    page.insert_text((20, 40), "Name:", fontsize=14, color=(0, 0, 0))
+    page.insert_text((90, 40), "ASIM", fontsize=16, color=(0.15, 0.2, 0.65))
+    black = _Atom("Name: ", 20, 28, 62, 44, 20, 40, 0, 14.0, False)
+    blue = _Atom("ASIM ", 90, 26, 135, 44, 90, 40, 0, 16.0, False)
+    objects = read_form(page, [black, blue], [])
+    assert id(blue) in objects.handwritten and id(black) not in objects.handwritten

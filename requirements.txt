@@ -9,6 +9,9 @@ pandas>=2.0.0
 openpyxl>=3.1.0
 thefuzz>=0.22.0
 streamlit>=1.40.0
+# PaddleOCR models run through RapidOCR on ONNX Runtime (models in ocr_models/).
+rapidocr>=3.4
+onnxruntime>=1.18
 winrt-runtime>=3.0
 winrt-Windows.Media.Ocr
 winrt-Windows.Graphics.Imaging

@@ -193,7 +193,9 @@ def test_a_glyph_on_the_cut_does_not_belong_to_either_row():
     assert _glyph_owns_row(102.0, 100.0, baselines)
 
 
-def test_a_rare_value_on_two_adjacent_rows_is_not_written():
+def test_a_rare_value_on_two_adjacent_rows_is_not_written(monkeypatch):
+    # The older readers smear a word onto the next line; Paddle does not.
+    monkeypatch.setenv("PDF_TOOL_PADDLE", "0")
     from core.excel_converter import ExtractedTable, _repair_text_columns
 
     columns = ["اللون السائد", "رقم اللوحة", "غرض الترخيص", "ملاحظات"]

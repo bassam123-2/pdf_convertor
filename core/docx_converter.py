@@ -1759,6 +1759,9 @@ def _recognize_png(data: bytes):
 
     Both give lines of words with a box each, in the picture's pixels.
     """
+    paddle = _recognize_png_paddle(data)
+    if paddle is not None and sum(len(line.words) for line in paddle.lines) >= 3:
+        return paddle
     arabic = _recognize_png_windows(data, "ar-SA")
     english = None
     for tag in _windows_english_tags():
@@ -1774,6 +1777,42 @@ def _recognize_png(data: bytes):
         if fallback is not None:
             return fallback
     return merged
+
+
+def _recognize_png_paddle(data: bytes):
+    """
+    PaddleOCR's reading of a page picture, in the shape Windows OCR returns.
+
+    The Arabic model reads Arabic, digits and Latin letters; a page that is
+    mostly Latin is read again with the English model. Words are grouped
+    into lines by their height on the page.
+    """
+    try:
+        from core import paddle_ocr
+    except Exception:
+        return None
+    found = paddle_ocr.read(data, "ar")
+    if found is None:
+        return None
+    arabic = sum(1 for word in found if _arabic_count(word.text) >= 2)
+    latin = sum(1 for word in found if len(re.findall(r"[A-Za-z]", word.text)) >= 3 and not _arabic_count(word.text))
+    if latin >= max(5, arabic * 2):
+        english = paddle_ocr.read(data, "en")
+        if english:
+            found = english + [word for word in found if _arabic_count(word.text) >= 3]
+    found.sort(key=lambda word: ((word.y0 + word.y1) / 2, word.x0))
+    lines: list[list] = []
+    for word in found:
+        middle = (word.y0 + word.y1) / 2
+        height = max(1.0, word.y1 - word.y0)
+        if lines and abs(middle - lines[-1][0]) <= height * 0.45:
+            lines[-1][1].append(word)
+        else:
+            lines.append([middle, [word]])
+    return _OcrResult([
+        _OcrLine([_OcrWord(w.text, _OcrBox(w.x0, w.y0, w.x1 - w.x0, w.y1 - w.y0), w.score) for w in sorted(group, key=lambda w: w.x0)])
+        for _middle, group in lines
+    ])
 
 
 def _windows_english_tags() -> list[str]:

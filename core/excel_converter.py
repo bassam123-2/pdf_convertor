@@ -44,6 +44,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -634,7 +635,7 @@ _NONDATA_MARKS = {_NONDATA_HEADER, _NONDATA_BREAK}
 _FABRICATED_MARKERS = {"مش موجود", "غير موجود", "مشموجود", "غيرموجود"}
 _STRICT: contextvars.ContextVar[bool] = contextvars.ContextVar("pdf_excel_strict", default=False)
 # baseline-6 stores each plate on the digits of that row. The cell text is unchanged.
-_CACHE_VERSION = "baseline-6"
+_CACHE_VERSION = "paddle-9"
 _LAST_TIMINGS: list[dict[str, float | str]] = []
 _CHECKPOINT: contextvars.ContextVar[str] = contextvars.ContextVar("pdf_checkpoint", default="")
 
@@ -2490,9 +2491,15 @@ def _table_from_positioned_words(
             # One real plate is enough to keep the column. A later page can
             # shift that column so only a few rows land in it.
             holds_plate = any(_plate_token([row[index] if index < len(row) else ""]) for row in data)
-            if placeholder and filled < max(4, int(len(data) * 0.2)) and not holds_plate:
+            # A licence purpose is printed once, on the first row of its group:
+            # one value on a page is the whole column, not noise.
+            holds_purpose = any(
+                _purpose_token([row[index]]) and len(row[index].split()) <= 3 and not re.search(r"\d", row[index])
+                for row in data if index < len(row) and row[index].strip()
+            )
+            if placeholder and filled < max(4, int(len(data) * 0.2)) and not holds_plate and not holds_purpose:
                 continue
-            if filled >= minimum or holds_plate:
+            if filled >= minimum or holds_plate or holds_purpose:
                 kept.append(index)
         if len(kept) >= 2:
             names = [names[index] for index in kept]
@@ -2780,6 +2787,41 @@ def _windows_language_missing(language: str) -> bool:
         return True
 
 
+def _paddle_ready() -> bool:
+    try:
+        from core import paddle_ocr
+
+        return paddle_ocr.available()
+    except Exception:
+        return False
+
+
+def _paddle_words(image: bytes, language: str, rect: fitz.Rect, pixel_width: float, pixel_height: float) -> list[Word]:
+    """The page picture read by PaddleOCR, as page words. Empty when it is not there."""
+    try:
+        from core import paddle_ocr
+
+        found = paddle_ocr.read(_without_markup(image), "en" if language.lower().startswith("en") else "ar")
+    except Exception:
+        found = None
+    if not found:
+        return []
+    words: list[Word] = []
+    for item in found:
+        text = _clean_cell(item.text)
+        if not text:
+            continue
+        words.append(Word(
+            rect.x0 + item.x0 / pixel_width * rect.width,
+            rect.y0 + item.y0 / pixel_height * rect.height,
+            rect.x0 + item.x1 / pixel_width * rect.width,
+            rect.y0 + item.y1 / pixel_height * rect.height,
+            text,
+            float(item.score),
+        ))
+    return words
+
+
 def _ocr_words(
     image: bytes,
     language: str,
@@ -2788,12 +2830,16 @@ def _ocr_words(
     pixel_height: float,
 ) -> list[Word]:
     """
-    Windows OCR when that language is installed.
+    PaddleOCR first, then Windows OCR, then Tesseract.
 
-    The word list is unchanged in that case. Tesseract ara is used only when
-    Windows has no engine for the language, so a PC without the language pack
-    can still read the scan.
+    Paddle ships with the tool, so every computer reads a scan the same way,
+    with or without a Windows language pack; on scanned registers it read
+    plates and makes far better than Tesseract. Windows OCR is used where
+    Paddle is not installed, Tesseract where neither is.
     """
+    words = _paddle_words(image, language, rect, pixel_width, pixel_height)
+    if words:
+        return words
     try:
         words = _words_from_result(_recognize_image(image, language), rect, pixel_width, pixel_height)
     except ConversionError:
@@ -3887,6 +3933,9 @@ def _is_separator_vehicle(keys: dict[str, str]) -> bool:
         return True
     blob = _normalize(" ".join(keys.values())).replace(" ", "")
     if any(token in blob for token in ("المجموع", "الاجمالي", "عددالمركبات", "المجموعالفرعي")):
+        return True
+    # The page footer: "الوقت 08.47.42  تاريخ الطباعة 2026-04-06". It has no plate.
+    if any(token in blob for token in ("الوقت", "تاريخالطباعه", "الطباعه")):
         return True
     named = sum(1 for value in keys.values() if value and _vehicle_field(value))
     return named >= 3
@@ -5656,14 +5705,27 @@ _PURPOSE_CANON = (
 )
 
 
+# Letters that differ only by their dots: a scan often loses or adds one
+# (خصوضي for خصوصي, نفل for نقل). Compared without dots, they are the same word.
+_DOTLESS = str.maketrans({
+    "ض": "ص", "ظ": "ط", "ذ": "د", "ز": "ر", "ش": "س", "غ": "ع", "خ": "ح", "ج": "ح",
+    "ف": "ق", "ت": "ب", "ث": "ب", "ن": "ب", "ي": "ى", "ة": "ه", "أ": "ا", "إ": "ا", "آ": "ا",
+})
+
+
 def _purpose_token(parts: list[str]) -> str:
     """The licence purpose printed on this row, or empty when the row has none."""
     text = _tidy_arabic(" ".join(part for part in parts if part))
     if not text:
         return ""
     compact = text.replace(" ", "")
-    for raw, canon in sorted(_PURPOSE_CANON, key=lambda item: len(item[0]), reverse=True):
+    ordered = sorted(_PURPOSE_CANON, key=lambda item: len(item[0]), reverse=True)
+    for raw, canon in ordered:
         if raw in text or raw.replace(" ", "") in compact:
+            return canon
+    bare = compact.translate(_DOTLESS)
+    for raw, canon in ordered:
+        if raw.replace(" ", "").translate(_DOTLESS) in bare:
             return canon
     return ""
 
@@ -6468,6 +6530,32 @@ def _fill_purpose_down(table: ExtractedTable) -> None:
     if purpose_at is None:
         return
     notes_at = next((index for index, name in enumerate(table.columns) if _is_notes_header(name)), None)
+    given = list(table.sources or [])
+    sources = given if len(given) == len(table.rows) else [None] * len(table.rows)
+    # The purpose is printed beside the first row of its group, a little low:
+    # the reader can put it on the second row. The first row of a group (the
+    # top of a page, or the row after a subtotal) takes it back.
+    for index in range(len(table.rows) - 1):
+        row, below = table.rows[index], table.rows[index + 1]
+        if _nondata_kind(row, table.columns) or _nondata_kind(below, table.columns):
+            continue
+        if purpose_at >= len(below) or not _purpose_token([below[purpose_at]]):
+            continue
+        if purpose_at < len(row) and str(row[purpose_at]).strip():
+            continue
+        if sources[index] != sources[index + 1]:
+            continue
+        previous = table.rows[index - 1] if index else None
+        starts_group = (
+            previous is None
+            or sources[index - 1] != sources[index]
+            or bool(_nondata_kind(previous, table.columns))
+        )
+        if not starts_group:
+            continue
+        while len(row) <= purpose_at:
+            row.append("")
+        row[purpose_at] = below[purpose_at]
     carried = ""
     for row in table.rows:
         while len(row) <= purpose_at:
@@ -6722,6 +6810,11 @@ def _release_adjacent_rare(table: ExtractedTable) -> None:
     fields = _vehicle_field_at(table.columns)
     plate_at = fields.get("plate")
     if plate_at is None:
+        return
+    # PaddleOCR places every word on its own line, so a word is not smeared
+    # onto the line below: two neighbours that read the same rare value
+    # (two Chevrolets side by side) both really print it.
+    if _paddle_ready():
         return
     notes_at = next((index for index, name in enumerate(table.columns) if _is_notes_header(name)), None)
     sources = list(table.sources or [])
@@ -8004,7 +8097,15 @@ def recover_arabic_columns(
                 min(float(page.rect.width), x1 + pad),
                 height,
             )
-            column_words[field] = _ocr_clip_words(page, clip, "ar-SA")
+            if _paddle_ready():
+                # Paddle read this column on the whole page already, as well
+                # as a 4x crop would (and ten times faster).
+                column_words[field] = [
+                    word for word in anchors
+                    if min(word.x1, clip.x1) - max(word.x0, clip.x0) >= 0.5 * max(0.1, word.x1 - word.x0)
+                ]
+            else:
+                column_words[field] = _ocr_clip_words(page, clip, "ar-SA")
             table.column_spans.setdefault(str(page_number), {})[field] = (x0, x1)
         line_offset = {
             field: _text_line_offset(words, plate_ys)
@@ -8062,6 +8163,12 @@ def recover_arabic_columns(
                 # A weak crop must not knock out an official name. جي إم سي stays
                 # unless the crop itself names a different official make.
                 if held and not incoming:
+                    continue
+                # The crop says the same official name the cell holds already
+                # (صدفر is صدفي): the cell stays as it is, not its raw spelling.
+                if held and incoming == held:
+                    if raw:
+                        _remember_raw(table, page_number, plate, field, raw)
                     continue
                 if raw:
                     _remember_raw(table, page_number, plate, field, raw)
@@ -8684,6 +8791,48 @@ def _polish_register(table: ExtractedTable) -> None:
     _repair_text_columns(table)
     _repair_group_dates(table)
     _infer_group_years(table)
+
+
+def _complete_color_pieces(table: ExtractedTable) -> None:
+    """
+    A colour cut to a piece ("صد", "يض") or read in two swapped halves
+    ("فيصد") is the colour its own page prints most, when the piece is the
+    start, the end, or the halves of that colour and of no other colour on
+    the page. Alone two letters are not a colour; beside thirty صدفي on the
+    same page they are. The change is noted, so the review shows it.
+    """
+    fields = _vehicle_field_at(table.columns)
+    color_at = fields.get("color")
+    if color_at is None:
+        return
+    notes_at = next((index for index, name in enumerate(table.columns) if _is_notes_header(name)), None)
+    pages = list(table.sources or [])
+    if len(pages) != len(table.rows):
+        pages = [0] * len(table.rows)
+    counts: dict[object, Counter] = {}
+    for row, page in zip(table.rows, pages):
+        if color_at < len(row) and str(row[color_at]).strip() in _COLOR_CANON:
+            counts.setdefault(page, Counter())[str(row[color_at]).strip()] += 1
+    for row, page in zip(table.rows, pages):
+        if color_at >= len(row) or _nondata_kind(row, table.columns):
+            continue
+        current = str(row[color_at]).strip()
+        letters = re.sub(r"[^\u0600-\u06FF]", "", _tidy_arabic(current))
+        if not letters or current in _COLOR_CANON or _match_color(current):
+            continue
+        seen = counts.get(page) or Counter()
+        piece = _fold_color(letters)
+        hits = []
+        for color, number in seen.items():
+            whole = _fold_color(color)
+            if number < 3 or len(piece) < 2 or len(piece) >= len(whole) + 1:
+                continue
+            halves = any(piece == whole[cut:] + whole[:cut] for cut in range(1, len(whole)))
+            if whole.startswith(piece) or whole.endswith(piece) or halves:
+                hits.append(color)
+        if len(hits) == 1:
+            _append_change(row, notes_at, current, hits[0])
+            row[color_at] = hits[0]
 
 
 def _printed_statements(lines: list[str]) -> tuple[int | None, dict[str, int]]:
@@ -11210,6 +11359,8 @@ def annotate_vehicle_flags(table: ExtractedTable) -> None:
     """Fill the review column for a vehicle sheet. Other columns are not moved."""
     if "plate" not in _vehicle_field_at(table.columns):
         return
+    # Last, after every reader has written: a colour piece is completed.
+    _complete_color_pieces(table)
     notes_at = next((index for index, name in enumerate(table.columns) if _is_notes_header(name)), None)
     if notes_at is None:
         table.columns = list(table.columns) + [_NOTES_HEADER]

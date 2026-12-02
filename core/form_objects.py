@@ -119,7 +119,15 @@ def read_form(page: fitz.Page, printed: list, unsure: list) -> FormObjects:
             continue
         dark = patch[patch.sum(axis=1) < 3 * 150]
         coloured = (dark.max(axis=1) - dark.min(axis=1)) > 45 if len(dark) else dark
-        if len(dark) >= 12 and float(coloured.mean()) > 0.5:
+        # The darkest quarter of the box is the stroke itself, whatever the
+        # box's margin holds (paper, a dotted line). Black type there spreads
+        # its red, green and blue by about 5-21; a blue or red pen by 28 and
+        # more. A reader sure of the word (Paddle reads a neat hand at 100)
+        # does not make it print.
+        sums = patch.sum(axis=1)
+        core_ink = patch[sums <= np.percentile(sums, 25)]
+        spread = float(np.median(core_ink.max(axis=1) - core_ink.min(axis=1))) if len(core_ink) >= 12 else 0.0
+        if (len(dark) >= 12 and float(coloured.mean()) > 0.5) or spread >= 26:
             objects.absorbed.add(id(atom))
             objects.handwritten.add(id(atom))
 
