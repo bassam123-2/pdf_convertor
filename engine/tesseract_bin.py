@@ -36,8 +36,15 @@ def find_exe() -> str | None:
 
 
 def legacy_tessdata_dir(module_file: str) -> Path:
-    """The directory the converter already checks: next to that module."""
-    return Path(module_file).resolve().parent / "tessdata"
+    """
+    The directory the converter already checks: next to that module, or,
+    when the Arabic model is not there (the packaged app keeps one copy,
+    in tesseract/tessdata), the folder that has it.
+    """
+    beside = Path(module_file).resolve().parent / "tessdata"
+    if (beside / "ara.traineddata").is_file():
+        return beside
+    return ara_tessdata_dir() or beside
 
 
 def ara_tessdata_dir() -> Path | None:

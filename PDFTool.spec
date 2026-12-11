@@ -34,7 +34,8 @@ def _stage_tesseract() -> None:
     shutil.copy2(SYSTEM_TESS / "tesseract.exe", VENDOR / "tesseract.exe")
     for dll in SYSTEM_TESS.glob("*.dll"):
         shutil.copy2(dll, VENDOR / dll.name)
-    for name in ("eng.traineddata", "osd.traineddata"):
+    # osd (page orientation) is not used: only English, and Arabic below.
+    for name in ("eng.traineddata",):
         source = SYSTEM_TESS / "tessdata" / name
         if source.is_file():
             shutil.copy2(source, tessdata / name)
@@ -67,7 +68,6 @@ datas = [
     ("utils", "utils"),
     ("engine", "engine"),
     (".streamlit", ".streamlit"),
-    ("tessdata", "tessdata"),
     ("packaging/icon.png", "packaging"),
     ("packaging/icon.ico", "packaging"),
     ("packaging/UPDATE.txt", "."),
@@ -84,7 +84,7 @@ binaries.append((str(VENDOR / "tesseract.exe"), "tesseract"))
 hiddenimports = ["excel_review", "page_images", "desktop_review", "multiprocessing", "tkinter", "tkinter.ttk", "tkinter.messagebox"]
 for package in ("core", "engine", "utils"):
     hiddenimports += collect_submodules(package)
-for package in ("fontTools", "img2table", "pdfplumber", "pdfminer", "docx", "openpyxl", "thefuzz", "rapidfuzz", "winrt", "rapidocr", "onnxruntime", "omegaconf", "shapely", "pyclipper"):
+for package in ("fontTools", "img2table", "pdfplumber", "pdfminer", "docx", "openpyxl", "thefuzz", "rapidfuzz", "winrt", "rapidocr", "omegaconf", "shapely", "pyclipper"):
     try:
         hiddenimports += [name for name in collect_submodules(package) if ".tests" not in name]
     except Exception:
@@ -121,6 +121,26 @@ for distribution in (
     except Exception:
         pass
 
+# Modules the app never imports (tests, notebooks, map charts, Arrow's
+# network services, ONNX Runtime's model tools).
+_EXCLUDES = [
+    "pytest", "IPython", "jupyter", "notebook", "matplotlib", "scipy", "sklearn", "torch", "tensorflow",
+    "numpy.tests", "pandas.tests", "pyarrow.tests", "pyarrow.flight", "pyarrow._flight", "pyarrow._s3fs",
+    "pyarrow._gcsfs", "pyarrow._azurefs", "pyarrow._hdfs", "pyarrow.cuda", "pyarrow._cuda", "pydeck",
+    "onnxruntime.transformers", "onnxruntime.quantization", "onnxruntime.tools", "onnxruntime.training",
+    "onnx", "tkinter.test", "lib2to3", "pydoc_data", "fontTools.misc.testTools",
+]
+# Files of the libraries above that are still copied as plain files:
+# Arrow's Flight and cloud-storage libraries (pyarrow loads them only for
+# those services), its C++ headers and sources, OpenCV's video codecs (no
+# video is read), and RapidOCR's own models (the app ships its own in
+# ocr_models/ and always passes them).
+_DROP_FILES = (
+    "arrow_flight", "arrow_python_flight", "arrow_s3", "pyarrow/include/", "pyarrow/src/", "pyarrow/tests/",
+    "opencv_videoio_ffmpeg", "rapidocr/models/pp-ocr", "rapidocr/models/ch_ppocr",
+    ".pxd", ".pyx", ".pxi",
+)
+
 a = Analysis(
     ["desktop_app.pyw"],
     pathex=[str(ROOT)],
@@ -130,9 +150,19 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=["packaging/runtime_hook.py"],
-    excludes=["pytest", "IPython", "matplotlib.tests", "numpy.tests"],
+    excludes=_EXCLUDES,
     noarchive=False,
 )
+
+
+def _wanted(entry) -> bool:
+    """Library parts the app never loads; left out to keep the download small."""
+    name = str(entry[0]).replace("\\", "/").lower()
+    return not any(part in name for part in _DROP_FILES)
+
+
+a.binaries = [entry for entry in a.binaries if _wanted(entry)]
+a.datas = [entry for entry in a.datas if _wanted(entry)]
 pyz = PYZ(a.pure)
 
 exe = EXE(

@@ -17,7 +17,7 @@ from engine.version import VERSION
 
 
 def test_version_is_set():
-    assert VERSION == "1.1.0"
+    assert VERSION == "1.2.0"
 
 
 def test_workers_follow_cpu_and_mode(monkeypatch):
@@ -56,7 +56,8 @@ def test_second_read_still_uses_the_core_tessdata_folder():
     from core.excel_converter import _tessdata_dir
 
     folder = _tessdata_dir()
-    assert folder.parent.name == "core"
+    # core/tessdata when it has the Arabic model, else the folder that has it.
+    assert folder.parent.name == "core" or (folder / "ara.traineddata").is_file()
 
 
 def test_arabic_model_is_in_the_repo():
