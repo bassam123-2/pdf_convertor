@@ -134,6 +134,8 @@ _EXCLUDES = [
     "onnxruntime.transformers", "onnxruntime.quantization", "onnxruntime.tools", "onnxruntime.training",
     "onnx", "tkinter.test", "lib2to3", "pydoc_data", "fontTools.misc.testTools",
 ]
+# Pictures are PNG and JPEG: Pillow's AVIF codec (optional, guarded) is
+# left out with them.
 # Files of the libraries above that are still copied as plain files:
 # Arrow's Flight and cloud-storage libraries (pyarrow loads them only for
 # those services), its C++ headers and sources, OpenCV's video codecs (no
@@ -142,7 +144,7 @@ _EXCLUDES = [
 _DROP_FILES = (
     "arrow_flight", "arrow_python_flight", "arrow_s3", "pyarrow/include/", "pyarrow/src/", "pyarrow/tests/",
     "opencv_videoio_ffmpeg", "rapidocr/models/pp-ocr", "rapidocr/models/ch_ppocr",
-    ".pxd", ".pyx", ".pxi",
+    ".pxd", ".pyx", ".pxi", "pil/_avif",
 )
 
 a = Analysis(
@@ -165,7 +167,20 @@ def _wanted(entry) -> bool:
     return not any(part in name for part in _DROP_FILES)
 
 
-a.binaries = [entry for entry in a.binaries if _wanted(entry)]
+# Tesseract's DLLs live in tesseract/, beside tesseract.exe, which loads
+# them from there. PyInstaller still copies each one into the root folder a
+# second time (it treats any DLL as a library to analyse); those copies go.
+# Windows and Python runtime files are never taken out, whoever else has them.
+_SHARED = ("python", "vcruntime", "msvcp", "ucrtbase", "api-ms-", "concrt", "vcomp", "libffi", "sqlite3", "tcl", "tk")
+_TESS_DLLS = {path.name.lower() for path in VENDOR.glob("*.dll") if not path.name.lower().startswith(_SHARED)}
+
+
+def _root_copy_of_tesseract(entry) -> bool:
+    name = str(entry[0]).replace("\\", "/")
+    return "/" not in name and name.lower() in _TESS_DLLS
+
+
+a.binaries = [entry for entry in a.binaries if _wanted(entry) and not _root_copy_of_tesseract(entry)]
 a.datas = [entry for entry in a.datas if _wanted(entry)]
 pyz = PYZ(a.pure)
 
