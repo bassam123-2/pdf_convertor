@@ -75,8 +75,12 @@ datas = [
     # PaddleOCR models (detector, Arabic and English recognisers): the first reader of scans.
     ("ocr_models", "ocr_models"),
 ]
-binaries = [(str(path), "tesseract") for path in VENDOR.glob("*.dll")]
-binaries.append((str(VENDOR / "tesseract.exe"), "tesseract"))
+# Tesseract is its own program: its files are copied as they are, not as
+# Python libraries. As binaries, PyInstaller also copied every DLL they use
+# into the app's root folder, a second time (about 90 MB more).
+datas += [(str(path), "tesseract") for path in VENDOR.glob("*.dll")]
+datas.append((str(VENDOR / "tesseract.exe"), "tesseract"))
+binaries = []
 
 # Modules the page imports only when a certain kind of PDF comes in (a
 # scan, a broken font, a table in a picture): named here, or the frozen app

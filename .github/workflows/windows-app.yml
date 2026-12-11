@@ -59,7 +59,10 @@ jobs:
         run: |
           $files = Get-ChildItem "dist\PDF Converter" -Recurse -File
           "Total: {0:N0} MB in {1} files" -f (($files | Measure-Object Length -Sum).Sum / 1MB), $files.Count
-          $files | Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object { "{0,8:N1} MB  {1}" -f ($_.Length / 1MB), $_.FullName.Substring((Resolve-Path "dist").Path.Length) }
+          $files | Sort-Object Length -Descending | Select-Object -First 25 | ForEach-Object { "{0,8:N1} MB  {1}" -f ($_.Length / 1MB), $_.FullName.Substring((Resolve-Path "dist").Path.Length) }
+
+          "Copied more than once (same name and size):"
+          $files | Group-Object Name, Length | Where-Object Count -gt 1 | Sort-Object { $_.Group[0].Length * $_.Count } -Descending | Select-Object -First 15 | ForEach-Object { "{0,8:N1} MB x{1}  {2}" -f ($_.Group[0].Length / 1MB), $_.Count, $_.Group[0].Name }
 
       - name: Self test of the packaged app
         run: |
