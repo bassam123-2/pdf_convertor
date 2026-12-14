@@ -158,3 +158,21 @@ def test_capital_i_read_as_one_and_small_words_read_as_capitals():
     assert [w.text for w in _lower_small_words(line)] == ["request", "is", "tabled"]
     acronym = [PaddleWord("the", 0, 0, 20, 12, 99.0), PaddleWord("UK", 22, 0, 36, 12, 99.0), PaddleWord("office", 38, 0, 70, 12, 99.0)]
     assert [w.text for w in _lower_small_words(acronym)][1] == "UK"
+
+
+def test_numbered_lead_ins_share_their_weight():
+    from core.scan_rebuild import _lead_span, _set_lead, _Word
+
+    def row(*texts):
+        out, x = [], 10.0
+        for text in texts:
+            out.append(_Word(text=text, x0=x, y0=10, x1=x + 6 * len(text), y1=20, conf=99))
+            x += 6 * len(text) + 4
+        return out
+
+    item = row("4.", "Deadlines", "and", "priorities.", "The", "CEO", "sets")
+    assert _lead_span(item) == (1, 4)
+    _set_lead(item, (1, 4), True)
+    assert [w.bold for w in item] == [True, True, True, True, False, False, False]
+    # A sentence that runs past six words has no lead-in.
+    assert _lead_span(row("1.", "Table", "this", "request", "at", "the", "next", "Board", "meeting.", "Now")) is None

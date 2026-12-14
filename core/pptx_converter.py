@@ -199,6 +199,11 @@ def _digital_slide(page: fitz.Page, repair: str = "") -> _Slide:
     slide = _Slide(width, height, payload.background, list(payload.lines), links=list(payload.links), notes=list(payload.notes))
     slide.tables = list(payload.tables or [])
     slide.borders = [_border_of(page, table.bbox) for table in slide.tables]
+    for table in slide.tables:
+        try:
+            _cells_from_page(page, table)
+        except Exception:
+            pass
     if payload.kept_in_picture:
         # Some text stays in the picture; the background read_page drew is right.
         return slide
@@ -329,7 +334,9 @@ def _border_of(page: fitz.Page, bbox) -> tuple[str, float] | None:
         return None
     for drawing in drawings:
         rect = fitz.Rect(drawing.get("rect"))
-        if not rect.intersects(box) or not box.contains(rect.tl) and not box.contains(rect.br):
+        # A ruled line has no height (or no width): give it some to compare.
+        grown = rect + (-0.5, -0.5, 0.5, 0.5)
+        if not grown.intersects(box) or not box.contains(rect.tl) and not box.contains(rect.br):
             continue
         if (drawing.get("fill_opacity") or 1.0) < 0.5 and not drawing.get("color"):
             continue
@@ -351,7 +358,97 @@ def _border_of(page: fitz.Page, bbox) -> tuple[str, float] | None:
     if not votes:
         return None
     weights.sort()
-    return votes.most_common(1)[0][0], max(0.25, min(2.5, weights[len(weights) // 2] or 0.5))
+    colour = votes.most_common(1)[0][0]
+    # A rule read from a scan can come out a shade off white; a border that
+    # light would not show at all.
+    r, g, b = (int(colour[i:i + 2], 16) for i in (0, 2, 4))
+    light = r * 0.3 + g * 0.59 + b * 0.11
+    if light > 215:
+        factor = 215 / light
+        colour = "".join(f"{int(v * factor):02X}" for v in (r, g, b))
+    return colour, max(0.5, min(2.5, weights[len(weights) // 2] or 0.5))
+
+
+def _grid(table) -> tuple[list[float], list[float]]:
+    x0, y0, x1, y1 = table.bbox
+    cols = max(len(row) for row in table.rows)
+    widths = list(table.widths) if table.widths and len(table.widths) == cols else [(x1 - x0) / cols] * cols
+    heights = list(table.heights) if table.heights and len(table.heights) == len(table.rows) else [(y1 - y0) / len(table.rows)] * len(table.rows)
+    xs = [x0]
+    for width in widths:
+        xs.append(xs[-1] + width)
+    ys = [y0]
+    for height in heights:
+        ys.append(ys[-1] + height)
+    return xs, ys
+
+
+def _cells_from_page(page: fitz.Page, table) -> None:
+    """
+    The printed look of each cell, read from the page's own text: its runs
+    with weight and colour, the line spacing, and how far the text sits from
+    the cell's edges. Used when the table reader left the cells plain.
+    """
+    if not table.rows:
+        return
+    xs, ys = _grid(table)
+    cells: dict[tuple, list] = {}
+    for block in page.get_text("dict").get("blocks", []):
+        for line in block.get("lines", []):
+            if line.get("dir", (1, 0)) != (1, 0) and tuple(round(v) for v in line.get("dir", (1, 0))) != (1, 0):
+                continue
+            x0, y0, x1, y1 = line["bbox"]
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            col = next((i for i in range(len(xs) - 1) if xs[i] <= cx < xs[i + 1]), None)
+            row = next((i for i in range(len(ys) - 1) if ys[i] <= cy < ys[i + 1]), None)
+            if col is None or row is None:
+                continue
+            spans = [span for span in line.get("spans", []) if span.get("text", "").strip()]
+            if spans:
+                cells.setdefault((row, col), []).append((line["bbox"], spans))
+    if not cells:
+        return
+    pitches: list[float] = []
+    left_pads: list[float] = []
+    top_pads: list[float] = []
+    styles: dict = {}
+    for (row, col), lines in cells.items():
+        lines.sort(key=lambda item: (round(item[0][1]), item[0][0]))
+        runs: list[tuple] = []
+        for index, (box, spans) in enumerate(lines):
+            if index:
+                previous = lines[index - 1][0]
+                if box[1] - previous[1] > 2:
+                    pitches.append(box[1] - previous[1])
+                # The printed line break is a space, unless a word was
+                # hyphenated across it.
+                if not (runs and runs[-1][0].rstrip().endswith(("-", "\u2010", "\u00ad"))):
+                    runs.append((" ", False, False, ""))
+            for span in sorted(spans, key=lambda item: item["bbox"][0]):
+                font = span.get("font", "")
+                bold = bool(span.get("flags", 0) & 16) or bool(re.search(r"bold|black|heavy", font, re.I))
+                italic = bool(span.get("flags", 0) & 2)
+                colour = f"{int(span.get('color', 0)):06X}"
+                # Non-breaking spaces would stop the cell from wrapping.
+                text = span["text"].replace("\xa0", " ")
+                if runs and runs[-1][1:] == (bold, italic, colour) and runs[-1][0] != " ":
+                    runs[-1] = (runs[-1][0] + text, bold, italic, colour)
+                else:
+                    runs.append((text, bold, italic, colour))
+        styles[(row, col)] = runs
+        left_pads.append(min(box[0] for box, _ in lines) - xs[col])
+        top_pads.append(lines[0][0][1] - ys[row])
+    if not getattr(table, "styles", None):
+        table.styles = styles
+    if pitches:
+        pitches.sort()
+        table._pptx_pitch = pitches[len(pitches) // 2]
+    if left_pads:
+        left_pads.sort()
+        table._pptx_pad = max(1.0, min(10.0, left_pads[len(left_pads) // 2]))
+    if top_pads:
+        top_pads.sort()
+        table._pptx_top = max(0.5, min(8.0, top_pads[len(top_pads) // 4]))
 
 
 def _is_dark(fill: str) -> bool:
@@ -414,9 +511,15 @@ def _write_table(slide, table, border, scale: float, dx: float, dy: float, overl
             else:
                 cell.fill.background()
             _cell_borders(cell, None if overlay else border)
-            cell.margin_left = cell.margin_right = Emu(int(3 * scale * _EMU))
-            cell.margin_top = cell.margin_bottom = Emu(int(1 * scale * _EMU))
-            horizontal, vertical = aligns.get((ri, ci), ("", "center"))
+            pad = float(getattr(table, "_pptx_pad", 3.0))
+            top = float(getattr(table, "_pptx_top", 1.0))
+            cell.margin_left = cell.margin_right = Emu(int(pad * scale * _EMU))
+            cell.margin_top = Emu(int(top * scale * _EMU))
+            cell.margin_bottom = Emu(int(1 * scale * _EMU))
+            # Without the reader's word, a cell reads from its top, as
+            # printed tables do; a dark header bar centres its label.
+            default = "center" if fill and _is_dark(fill) else "top"
+            horizontal, vertical = aligns.get((ri, ci), ("", default))
             cell.vertical_anchor = {"top": MSO_ANCHOR.TOP, "bottom": MSO_ANCHOR.BOTTOM}.get(vertical, MSO_ANCHOR.MIDDLE)
             runs = styles.get((ri, ci)) or [(text or "", False, False, "")]
             arabic = len(_ARABIC.findall(text or "")) >= len(re.findall(r"[A-Za-z]", text or "")) and bool(_ARABIC.search(text or ""))
@@ -430,10 +533,10 @@ def _write_table(slide, table, border, scale: float, dx: float, dy: float, overl
                     if not part:
                         continue
                     run = paragraph.add_run()
-                    run.text = _XML_BAD.sub("", part)
+                    run.text = _XML_BAD.sub("", part.replace("\xa0", " "))
                     font = run.font
                     font.size = Pt(round(size * 2) / 2)
-                    font.bold = bool(bold) or (bool(fill) and _is_dark(fill) and not colour)
+                    font.bold = bool(bold) or (bool(fill) and _is_dark(fill))
                     font.italic = bool(italic)
                     if colour and len(colour) == 6:
                         font.color.rgb = RGBColor.from_string(colour.upper())
@@ -447,7 +550,10 @@ def _write_table(slide, table, border, scale: float, dx: float, dy: float, overl
                             cs = etree.SubElement(rpr, qn("a:cs"))
                         cs.set("typeface", family)
                     run._r.get_or_add_rPr().set("lang", "ar-SA" if _ARABIC.search(part) else "en-US")
+            pitch = getattr(table, "_pptx_pitch", 0.0)
             for paragraph in frame_text.paragraphs:
+                if pitch and size * 1.0 <= pitch * scale <= size * 2.2:
+                    paragraph.line_spacing = Pt(round(pitch * scale, 1))
                 if arabic:
                     paragraph._p.get_or_add_pPr().set("rtl", "1")
                 if horizontal == "center" or getattr(table, "centered", False):

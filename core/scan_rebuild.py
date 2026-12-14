@@ -305,6 +305,7 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
     import numpy as np
 
     rows = _lines_of(words)
+    leads: list[tuple] = []
     # Stroke thickness grows with the letter size: compare per point of height.
     ratios = [w.stroke / max(1.0, (w.y1 - w.y0) * _ZOOM) for w in words if w.stroke > 0 and len(w.text) >= 3]
     body = float(np.median(ratios)) if ratios else 0.0
@@ -319,20 +320,24 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
         end = 0
         if len(row) >= 3:
             bold_share = sum(1 for w in row if w.bold) / len(row)
+            span = _lead_span(row)
             if bold_share >= 0.7:
                 for word in row:
                     word.bold = True
+            elif span is not None and len(row) >= 4:
+                # A bold lead-in ("Separate roles." after "1.") is judged
+                # against the rest of its own line: one thin-reading word
+                # does not undo it, and the words after it are plain.
+                start, end = span
+                lead_ratio = _mean_ratio(row[start:end])
+                rest_ratio = _mean_ratio(row[end:])
+                lead = bool(lead_ratio and rest_ratio and lead_ratio > rest_ratio * 1.15
+                            and any(w.bold for w in row[start:end]))
+                leads.append((row, span, lead))
+                _set_lead(row, span, lead)
             elif bold_share <= 0.2 and row_ratio:
-                # A bold lead-in ("Separate roles." after "1.") stays bold;
-                # any other odd word on a plain line is plain.
-                start = 1 if re.fullmatch(r"[(\[]?\d{1,3}[.)]", row[0].text) else 0
-                end = start
-                while end < len(row) and row[end].bold:
-                    end += 1
-                lead = end > start and end - start <= 6 and row[end - 1].text.endswith((".", ":"))
-                for index, word in enumerate(row):
-                    if not (lead and (start <= index < end or (index == 0 and start == 1 and word.bold))):
-                        word.bold = False
+                for word in row:
+                    word.bold = False
         _short_words_follow(row)
         # A bold heading is printed in one colour: words the scan shows a
         # shade darker or lighter take the line's colour.
@@ -352,8 +357,7 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
                 for w in row:
                     w.color = main
         if lead:
-            for word in row[end:]:
-                word.bold = False  # the lead-in ends at its stop
+            _set_lead(row, span, True)  # the lead-in ends at its stop
         sizes = []
         for word in row:
             unit = _face(word.bold)[0].text_length(word.text, fontsize=1.0)
@@ -367,7 +371,38 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
         for word in row:
             word.size = size
             word.baseline = baseline
+    # A numbered list sets every item's lead-in the same way: when most of
+    # them read bold, the few that read thin are bold too.
+    numbered = [item for item in leads if re.fullmatch(r"[(\[]?\d{1,3}[.)]", item[0][0].text)]
+    if len(numbered) >= 3 and sum(1 for item in numbered if item[2]) * 2 > len(numbered):
+        for row, span, lead in numbered:
+            if not lead and row[span[0]].text[:1].isupper():
+                _set_lead(row, span, True)
     _snap_sizes(words)
+
+
+def _lead_span(row: list[_Word]) -> tuple[int, int] | None:
+    """Where a run-in heading would be: up to six words after an item number, ending at a stop."""
+    start = 1 if re.fullmatch(r"[(\[]?\d{1,3}[.)]", row[0].text) else 0
+    for end in range(start + 1, min(len(row), start + 6) + 1):
+        if row[end - 1].text.endswith((".", ":")):
+            if len(row) - end >= 2:
+                return start, end
+            return None
+    return None
+
+
+def _mean_ratio(words: list[_Word]) -> float:
+    values = [w.stroke / max(1.0, (w.y1 - w.y0) * _ZOOM) for w in words if w.stroke > 0 and len(w.text) >= 3]
+    if not values:
+        values = [w.stroke / max(1.0, (w.y1 - w.y0) * _ZOOM) for w in words if w.stroke > 0]
+    return sum(values) / len(values) if values else 0.0
+
+
+def _set_lead(row: list[_Word], span: tuple[int, int], bold: bool) -> None:
+    start, end = span
+    for index, word in enumerate(row):
+        word.bold = bold and (start <= index < end or (index == 0 and start == 1))
 
 
 def _short_words_follow(row: list[_Word]) -> None:

@@ -163,3 +163,20 @@ def test_wrong_password_is_reported(tmp_path):
         convert_pdf_to_pptx(source, tmp_path / "out.pptx", password="wrong")
     result = convert_pdf_to_pptx(source, tmp_path / "out.pptx", password="right")
     assert result.slides == 1
+
+
+def test_cells_take_the_page_text_with_breakable_spaces():
+    from core.pptx_converter import _cells_from_page
+    from core.table_rebuild import RebuiltTable
+
+    document = fitz.open()
+    page = document.new_page(width=400, height=300)
+    page.insert_text((14, 30), "Confirm\xa0the\xa0name\xa0and\xa0anti-", fontsize=10, fontname="helv")
+    page.insert_text((14, 43), "fraud\xa0policies", fontsize=10, fontname="helv")
+    page.insert_text((214, 30), "Bold label", fontsize=10, fontname="hebo")
+    table = RebuiltTable(kind="vector", bbox=(10, 15, 390, 60), rows=[["", ""]], widths=[200, 180], heights=[45])
+    _cells_from_page(page, table)
+    text = "".join(run[0] for run in table.styles[(0, 0)])
+    assert "\xa0" not in text and "anti-fraud policies" in text
+    assert table.styles[(0, 1)][0][1] is True  # bold from the page's font
+    assert 12 <= table._pptx_pitch <= 14
