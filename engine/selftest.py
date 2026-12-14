@@ -60,6 +60,7 @@ def _modules() -> str:
 def _libraries() -> str:
     import docx
     import fitz  # noqa: F401
+    import pptx  # noqa: F401
     import fontTools.ttLib  # noqa: F401
     import openpyxl  # noqa: F401
     import pdfplumber  # noqa: F401
@@ -190,6 +191,31 @@ def _paddle() -> str:
     return text
 
 
+def _convert_slides() -> str:
+    from pptx import Presentation
+
+    from core.pptx_converter import convert_pdf_to_pptx
+
+    with tempfile.TemporaryDirectory(prefix="pdf_converter_test_") as work:
+        pdf = Path(work) / "sample.pdf"
+        out = Path(work) / "sample.pptx"
+        _sample_pdf(pdf)
+        result = convert_pdf_to_pptx(pdf, out)
+        deck = Presentation(str(out))  # needs the default template inside the package
+        text = " ".join(
+            shape.text_frame.text for slide in deck.slides for shape in slide.shapes if shape.has_text_frame
+        )
+        cells = " ".join(
+            cell.text for slide in deck.slides for shape in slide.shapes if shape.has_table
+            for row in shape.table.rows for cell in row.cells
+        )
+        if "self test" not in text:
+            raise RuntimeError("the English text is missing from the slide")
+        if "Cell 2-2" not in cells and "Cell 2-2" not in text:
+            raise RuntimeError("the table is missing from the slide")
+        return f"{result.slides} slide, {result.text_boxes} text boxes, {result.tables} tables"
+
+
 def run(report_path: str = "") -> int:
     results: list = []
     _check("modules", results, _modules)
@@ -198,6 +224,7 @@ def run(report_path: str = "") -> int:
     _check("windows_ocr", results, _windows_ocr)
     _check("paddle_ocr", results, _paddle)
     _check("convert", results, _convert)
+    _check("convert_slides", results, _convert_slides)
     _check("picture_reading", results, _picture_reading)
     from engine.version import VERSION
 

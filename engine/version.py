@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 # The data folder under %LOCALAPPDATA%. It keeps its first name so an update
 # finds the settings and the learned corrections of the earlier version.
 APP_NAME = "PDFTool"
