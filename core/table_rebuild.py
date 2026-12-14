@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from core.safe_tables import find_tables as _safe_find_tables
 
+import math
 import re
 import subprocess
 import tempfile
@@ -22,6 +23,10 @@ from io import BytesIO
 from pathlib import Path
 
 import fitz
+
+# Text read as a dict without decoding every picture on the page: the
+# pictures made each read about thirty times slower and were never used.
+TEXT_ONLY_DICT = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
 
 # Cells below this OCR score (0–100) are flagged; text is still kept.
 _LOW_CONFIDENCE = 55.0
@@ -914,29 +919,20 @@ def _prose_over(page: fitz.Page, bbox: tuple) -> bool:
     the picture, is body text; a chart's labels are short and scattered.
     """
     rows: list[list[float]] = []  # [y, x0, x1, words]
-    try:
-        for block in page.get_text("dict").get("blocks") or []:
-            if block.get("type") != 0:
-                continue
-            for line in block.get("lines") or []:
-                text = " ".join((span.get("text") or "") for span in line.get("spans") or []).strip()
-                if not text:
-                    continue
-                box = line.get("bbox")
-                cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-                if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
-                    continue
-                words = len(text.split())
-                for row in rows:
-                    if abs(row[0] - cy) <= 3.0:
-                        row[1] = min(row[1], box[0])
-                        row[2] = max(row[2], box[2])
-                        row[3] += words
-                        break
-                else:
-                    rows.append([cy, box[0], box[2], words])
-    except Exception:
+    lines = _text_lines(page)
+    if lines is None:
         return False
+    for x0, x1, cx, cy, words in lines:
+        if not (bbox[0] <= cx <= bbox[2] and bbox[1] <= cy <= bbox[3]):
+            continue
+        for row in rows:
+            if abs(row[0] - cy) <= 3.0:
+                row[1] = min(row[1], x0)
+                row[2] = max(row[2], x1)
+                row[3] += words
+                break
+        else:
+            rows.append([cy, x0, x1, words])
     if len(rows) < 3:
         return False
     width = max(1.0, bbox[2] - bbox[0])
@@ -944,10 +940,52 @@ def _prose_over(page: fitz.Page, bbox: tuple) -> bool:
     return long_rows >= len(rows) * 0.5
 
 
+def _page_cache(page: fitz.Page, name: str) -> dict | None:
+    """A store kept on the open document, for what a page gives every time it is asked."""
+    document = page.parent
+    if document is None or getattr(document, "is_dirty", True):
+        return None
+    cache = getattr(document, name, None)
+    if cache is None:
+        cache = {}
+        try:
+            setattr(document, name, cache)
+        except Exception:
+            return None
+    return cache
+
+
+def _text_lines(page: fitz.Page) -> list[tuple[float, float, float, float, int]] | None:
+    """
+    Each printed text line as (x0, x1, centre x, centre y, words), read once
+    per page: every picture on a page asked for the whole text again.
+    """
+    cache = _page_cache(page, "_pdf_tool_lines")
+    key = (page.number, page.rotation)
+    if cache is not None and key in cache:
+        return cache[key]
+    lines: list[tuple[float, float, float, float, int]] | None = []
+    try:
+        for block in page.get_text("dict", flags=TEXT_ONLY_DICT).get("blocks") or []:
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines") or []:
+                text = " ".join((span.get("text") or "") for span in line.get("spans") or []).strip()
+                if not text:
+                    continue
+                box = line.get("bbox")
+                lines.append((box[0], box[2], (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, len(text.split())))
+    except Exception:
+        lines = None
+    if cache is not None:
+        cache[key] = lines
+    return lines
+
+
 def _text_boxes(page: fitz.Page) -> list[tuple[float, float, float, float]]:
     boxes = []
     try:
-        for block in page.get_text("dict").get("blocks") or []:
+        for block in page.get_text("dict", flags=TEXT_ONLY_DICT).get("blocks") or []:
             if block.get("type") != 0:
                 continue
             for line in block.get("lines") or []:
@@ -1261,10 +1299,19 @@ def visible_drawings(page: fitz.Page) -> list[dict]:
     rectangle is a black bar. A fill or a stroke drawn at less than half
     opacity is dropped; a drawing left with neither is left out.
     """
-    try:
-        drawings = page.get_drawings() or []
-    except Exception:
-        return []
+    cache = _page_cache(page, "_pdf_tool_drawings")
+    key = (page.number, page.rotation)
+    if cache is not None and key in cache:
+        drawings = cache[key]
+    else:
+        try:
+            drawings = page.get_drawings() or []
+        except Exception:
+            return []
+        if cache is not None:
+            cache[key] = drawings
+    # Callers may change what they get: each has its own copies.
+    drawings = [dict(drawing) for drawing in drawings]
     shown: list[dict] = []
     for drawing in drawings:
         fill_alpha = drawing.get("fill_opacity")
@@ -1328,13 +1375,25 @@ def _ruling_lines(page: fitz.Page, inked: bool = False) -> tuple[list[tuple[floa
 def _merge_segments(segments: list[tuple[float, float, float]], tolerance: float = 1.5, gap: float = 3.0) -> list[tuple[float, float, float]]:
     """Join rule pieces on one line: (position, start, end) sorted and merged."""
     merged: list[list[float]] = []
+    # A line keeps the position it started at, so only lines within one
+    # tolerance step can take a piece: they are looked up by step, and the
+    # earliest one still wins. A page of ruled boxes made thousands of pieces.
+    steps: dict[int, list[int]] = {}
     for pos, start, end in sorted(segments, key=lambda s: (round(s[0] / tolerance), s[1])):
-        for line in merged:
+        step = math.floor(pos / tolerance)
+        near = sorted(
+            index
+            for key in (step - 1, step, step + 1)
+            for index in steps.get(key, ())
+        )
+        for index in near:
+            line = merged[index]
             if abs(line[0] - pos) <= tolerance and start <= line[2] + gap and end >= line[1] - gap:
                 line[1] = min(line[1], start)
                 line[2] = max(line[2], end)
                 break
         else:
+            steps.setdefault(step, []).append(len(merged))
             merged.append([pos, start, end])
     return [tuple(line) for line in merged]
 
@@ -1723,7 +1782,7 @@ def _geometric_vector_fallback(page: fitz.Page, region: ImageRegion) -> RebuiltT
     """Cluster text by column alignment when find_tables is empty."""
     words = []
     try:
-        for block in page.get_text("dict").get("blocks") or []:
+        for block in page.get_text("dict", flags=TEXT_ONLY_DICT).get("blocks") or []:
             if block.get("type") != 0:
                 continue
             for line in block.get("lines") or []:

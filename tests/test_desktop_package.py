@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import socket
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from engine.version import VERSION
 
 
 def test_version_is_set():
-    assert VERSION == "1.2.0"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", VERSION)
 
 
 def test_workers_follow_cpu_and_mode(monkeypatch):

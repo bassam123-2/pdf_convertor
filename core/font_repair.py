@@ -341,6 +341,7 @@ class EmbeddedMap:
 
 
 _EMBEDDED: dict[tuple, EmbeddedMap | None] = {}
+_BY_CONTENT: dict[tuple, EmbeddedMap | None] = {}
 
 
 def embedded_map(document: fitz.Document, xref: int, pdf_name: str) -> EmbeddedMap | None:
@@ -355,6 +356,14 @@ def embedded_map(document: fitz.Document, xref: int, pdf_name: str) -> EmbeddedM
         return None
     if not data or ext not in {"ttf", "otf", "cff", "ttc"}:
         return None
+    # The same font file in another document (each rebuilt scan page is its
+    # own document with the same face) is matched once.
+    import hashlib
+
+    content = (hashlib.sha1(data).hexdigest(), pdf_name)
+    if content in _BY_CONTENT:
+        _EMBEDDED[marker] = _BY_CONTENT[content]
+        return _BY_CONTENT[content]
     from fontTools.ttLib import TTFont
 
     try:
@@ -387,6 +396,9 @@ def embedded_map(document: fitz.Document, xref: int, pdf_name: str) -> EmbeddedM
             advances = {gid: float(metrics.get(name, (0, 0))[0]) for gid, name in enumerate(order)}
             best = EmbeddedMap(pdf_name, letters, advances, units, len(letters), path)
     _EMBEDDED[marker] = best
+    if len(_BY_CONTENT) > 64:
+        _BY_CONTENT.clear()
+    _BY_CONTENT[content] = best
     return best
 
 

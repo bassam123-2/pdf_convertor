@@ -546,3 +546,143 @@ def read(png: bytes, language: str = "ar") -> list[PaddleWord] | None:
     words = _lower_small_words(_english_i(_join_number_pieces(_join_dates(words))))
     _store(key, words)
     return list(words)
+
+
+# --------------------------------------------------------------------------
+# One page in either script, with one detection pass.
+
+_ARABIC_LETTER = re.compile("[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+
+
+def _arabic_letters(text: str) -> int:
+    """Arabic letters, counted as the Word reader counts them."""
+    try:
+        from core.arabic_fixer import _arabic_count
+    except Exception:
+        return len(_ARABIC_LETTER.findall(text))
+    return _arabic_count(text)
+
+
+def _latin_word(text: str) -> bool:
+    return len(re.findall(r"[A-Za-z]", text)) >= 3 and not _arabic_letters(text)
+
+
+def _detect(engine, png: bytes):
+    """The page picture, its word boxes and their crops, as the engine's own reading makes them."""
+    engine.update_params(use_det=True, use_cls=False, use_rec=True)
+    original = engine.load_img(png)
+    image, record = engine.preprocess_img(original)
+    crops, found = engine.detect_and_crop(image, record)
+    return original, record, crops, found
+
+
+def _recognise(engine, detected, indices: list[int] | None = None) -> list[tuple[int, PaddleWord]]:
+    """
+    The words in the chosen boxes, read by this engine's recogniser, each
+    with the index of its box. The same steps as the engine's own call, so
+    the words are the ones a full reading by this engine would give.
+    """
+    import copy
+
+    from rapidocr.ch_ppocr_cls.utils import TextClsOutput
+
+    original, record, crops, found = detected
+    chosen = list(range(len(crops))) if indices is None else list(indices)
+    if not chosen:
+        return []
+    boxes = copy.deepcopy(found)
+    boxes.boxes = found.boxes[chosen]
+    boxes.scores = [found.scores[i] for i in chosen]
+    engine.update_params(use_det=True, use_cls=False, use_rec=True)
+    texts = engine.recognize_txt([crops[i] for i in chosen])
+    # Keep each word's box index through the engine's filtering.
+    marks = list(texts.txts)
+    result = engine.build_final_output(original, boxes, TextClsOutput(), texts, [crops[i] for i in chosen], copy.deepcopy(record))
+    out: list[tuple[int, PaddleWord]] = []
+    pool = [(index, text) for index, text in zip(chosen, marks) if str(text).strip()]
+    used = 0
+    for box, text, score in zip(result.boxes if getattr(result, "boxes", None) is not None else [], result.txts or (), result.scores or ()):
+        while used < len(pool) and pool[used][1] != text:
+            used += 1
+        index = pool[used][0] if used < len(pool) else -1
+        used += 1
+        text = _logical(str(text or ""))
+        if not text:
+            continue
+        xs = [float(point[0]) for point in box]
+        ys = [float(point[1]) for point in box]
+        out.append((index, PaddleWord(text, min(xs), min(ys), max(xs), max(ys), float(score) * 100.0)))
+    return out
+
+
+def _finish(engine, png: bytes, words: list[PaddleWord], lone: bool = True) -> list[PaddleWord]:
+    if lone:
+        try:
+            words = words + _lone_characters(engine, png, words)
+        except Exception:
+            pass
+    return _lower_small_words(_english_i(_join_number_pieces(_join_dates(words))))
+
+
+def read_either(png: bytes) -> list[PaddleWord] | None:
+    """
+    The words of a page in Arabic, English or both, detected once.
+
+    The same as reading with the Arabic model and, on a page that is mostly
+    Latin, again with the English model, keeping the Arabic words of the
+    first reading. The boxes are found once, and a sample of them tells the
+    script first: an English page is read by the English model alone, and
+    only the boxes it is unsure of are read by the Arabic one.
+    """
+    if not available():
+        return None
+    key = hashlib.sha1(png + b"|either" + _MODEL_STAMP).hexdigest()
+    hit = _cached(key)
+    if hit is not None:
+        return hit
+    arabic_engine = _engine("ar")
+    english_engine = _engine("en")
+    if arabic_engine is None:
+        return None
+    try:
+        detected = _detect(arabic_engine, png)
+    except Exception:
+        # Nothing found on the page (the engine reports an empty detection).
+        _store(key, [])
+        return []
+    count = len(detected[2])
+    step = max(1, count // 40)
+    sample = list(range(0, count, step))[:40]
+    try:
+        tried = _recognise(arabic_engine, detected, sample)
+    except Exception:
+        return None
+    seen = [word for _index, word in tried]
+    arabic = sum(1 for word in seen if _arabic_letters(word.text) >= 2)
+    latin = sum(1 for word in seen if _latin_word(word.text))
+    try:
+        if english_engine is not None and latin >= max(5, arabic * 4):
+            english = _recognise(english_engine, detected)
+            # Arabic words come out of the English model as scraps it is
+            # unsure of: only those boxes are read again in Arabic.
+            sure = {index for index, word in english if word.score >= 90.0 and re.search(r"[A-Za-z0-9]", word.text)}
+            again = [index for index in range(count) if index not in sure]
+            found = _finish(english_engine, png, [word for _index, word in english])
+            extra = [word for _index, word in _recognise(arabic_engine, detected, again)]
+            found += [word for word in _finish(arabic_engine, png, extra, lone=False) if _arabic_letters(word.text) >= 3]
+        else:
+            # The sample is already read: only the other boxes are read now.
+            done = set(sample)
+            rest = _recognise(arabic_engine, detected, [index for index in range(count) if index not in done])
+            words = [word for _index, word in sorted(tried + rest, key=lambda item: item[0])]
+            found = _finish(arabic_engine, png, words)
+            arabic = sum(1 for word in found if _arabic_letters(word.text) >= 2)
+            latin = sum(1 for word in found if _latin_word(word.text))
+            if english_engine is not None and latin >= max(5, arabic * 2):
+                english = _finish(english_engine, png, [word for _index, word in _recognise(english_engine, detected)])
+                if english:
+                    found = english + [word for word in found if _arabic_letters(word.text) >= 3]
+    except Exception:
+        return None
+    _store(key, found)
+    return list(found)

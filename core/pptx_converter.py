@@ -34,6 +34,10 @@ import fitz
 from core import faithful
 from core.faithful import FaithfulPage, Line
 
+# Text read as a dict without decoding every picture on the page: the
+# pictures made each read about thirty times slower and were never used.
+TEXT_ONLY_DICT = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+
 _EMU = 12700
 _ARABIC = re.compile("[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
 _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
@@ -393,7 +397,7 @@ def _cells_from_page(page: fitz.Page, table) -> None:
         return
     xs, ys = _grid(table)
     cells: dict[tuple, list] = {}
-    for block in page.get_text("dict").get("blocks", []):
+    for block in page.get_text("dict", flags=TEXT_ONLY_DICT).get("blocks", []):
         for line in block.get("lines", []):
             if line.get("dir", (1, 0)) != (1, 0) and tuple(round(v) for v in line.get("dir", (1, 0))) != (1, 0):
                 continue

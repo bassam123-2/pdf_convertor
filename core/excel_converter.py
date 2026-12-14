@@ -87,6 +87,10 @@ if _MISSING:
 import fitz
 import pandas as pd
 
+# Text read as a dict without decoding every picture on the page: the
+# pictures made each read about thirty times slower and were never used.
+TEXT_ONLY_DICT = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -309,7 +313,7 @@ def _page_glyphs(page: fitz.Page) -> list[tuple[float, float, float, float, str,
     """Horizontal characters in the order the PDF stored them."""
     glyphs: list[tuple[float, float, float, float, str, int]] = []
     try:
-        data = page.get_text("rawdict") or {}
+        data = page.get_text("rawdict", flags=TEXT_ONLY_DICT) or {}
     except Exception:
         return []
     for block in data.get("blocks") or []:
@@ -1205,7 +1209,7 @@ def text_layer_is_garbage(page: fitz.Page) -> bool:
     stays on its text layer.
     """
     try:
-        data = page.get_text("rawdict") or {}
+        data = page.get_text("rawdict", flags=TEXT_ONLY_DICT) or {}
     except Exception:
         return False
     letters = 0
@@ -3504,7 +3508,7 @@ def _tables_from_aligned_words(page: fitz.Page, page_index: int = 0) -> list[Ext
 def _visual_lines(page: fitz.Page) -> int:
     """Text lines stored on this page. Used to spot a grid that invented rows."""
     try:
-        data = page.get_text("dict") or {}
+        data = page.get_text("dict", flags=TEXT_ONLY_DICT) or {}
     except Exception:
         return 0
     count = 0

@@ -85,7 +85,8 @@ def _clip(image, x0: float, y0: float, x1: float, y1: float):
 def _distance(pixels, colour) -> "object":
     import numpy as np
 
-    return np.abs(pixels.astype(int) - np.array(colour, dtype=int)).sum(axis=-1)
+    # 16-bit sums are exact here (at most 3 x 255) and far quicker than 64-bit.
+    return np.abs(pixels.astype(np.int16) - np.array(colour, dtype=np.int16)).sum(axis=-1, dtype=np.int16)
 
 
 def _snap(rgb) -> tuple:

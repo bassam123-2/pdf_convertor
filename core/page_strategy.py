@@ -15,6 +15,10 @@ from dataclasses import asdict, dataclass
 
 import fitz
 
+# Text read as a dict without decoding every picture on the page: the
+# pictures made each read about thirty times slower and were never used.
+TEXT_ONLY_DICT = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+
 
 STRATEGIES = (
     "faithful",  # design / slide / mixed: background picture + text boxes
@@ -42,7 +46,7 @@ class PagePlan:
 
 def _text_chars(page: fitz.Page) -> int:
     try:
-        return sum(len((span.get("text") or "").strip()) for block in page.get_text("dict").get("blocks") or [] if block.get("type") == 0 for line in block.get("lines") or [] for span in line.get("spans") or [])
+        return sum(len((span.get("text") or "").strip()) for block in page.get_text("dict", flags=TEXT_ONLY_DICT).get("blocks") or [] if block.get("type") == 0 for line in block.get("lines") or [] for span in line.get("spans") or [])
     except Exception:
         return len((page.get_text("text") or "").strip())
 

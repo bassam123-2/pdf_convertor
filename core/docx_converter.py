@@ -47,6 +47,10 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Emu, Inches, Pt, RGBColor
 
+# Text read as a dict without decoding every picture on the page: the
+# pictures made each read about thirty times slower and were never used.
+TEXT_ONLY_DICT = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
+
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -374,6 +378,39 @@ def _gap_spaces(atoms: list[_Atom]) -> list[_Atom]:
 
 def _atoms_on_page(page: fitz.Page, upright_only: bool = False) -> list[_Atom]:
     """
+    The page's glyphs (see _glyph_atoms), read once per page and document.
+
+    Header, footer, inset and body readers each asked again; a 39-page guide
+    read every page eight times. Callers change atoms in place, so each gets
+    its own copies.
+    """
+    document = page.parent
+    cache = None
+    if document is not None and not getattr(document, "is_dirty", True):
+        cache = getattr(document, "_pdf_tool_atoms", None)
+        if cache is None:
+            cache = {}
+            try:
+                document._pdf_tool_atoms = cache
+            except Exception:
+                cache = None
+    key = (page.number, bool(upright_only), page.rotation)
+    if cache is None or key not in cache:
+        atoms = _glyph_atoms(page, upright_only)
+        if cache is None:
+            return atoms
+        cache[key] = atoms
+    return [_copy_atom(atom) for atom in cache[key]]
+
+
+def _copy_atom(atom: _Atom) -> _Atom:
+    fresh = _Atom.__new__(_Atom)
+    fresh.__dict__.update(atom.__dict__)
+    return fresh
+
+
+def _glyph_atoms(page: fitz.Page, upright_only: bool = False) -> list[_Atom]:
+    """
     Read every glyph in the order it is painted.
 
     A lam-alef ligature comes back as two Unicode characters with the same
@@ -550,11 +587,14 @@ def _split_gutter(atoms: list[_Atom], page_width: float) -> list[list[_Atom]]:
     if not ordered:
         return []
     parts: list[list[_Atom]] = [[ordered[0]]]
+    # The open part's right edge and largest inked letter, kept as it grows.
+    first = ordered[0]
+    right_edge = first.x1
+    inked = first.size if first.text.strip() else None
     for atom in ordered[1:]:
-        right_edge = max(item.x1 for item in parts[-1])
         gap = atom.x0 - right_edge
         size = max(
-            max((item.size for item in parts[-1] if item.text.strip()), default=1.0),
+            inked if inked is not None else 1.0,
             float(atom.size or 1.0),
             1.0,
         )
@@ -562,8 +602,13 @@ def _split_gutter(atoms: list[_Atom], page_width: float) -> list[list[_Atom]]:
         sidebar = gap >= max(14.0, 0.9 * size) and gap >= page_width * 0.08
         if wide or sidebar:
             parts.append([atom])
+            right_edge = atom.x1
+            inked = None
         else:
             parts[-1].append(atom)
+            right_edge = max(right_edge, atom.x1)
+        if atom.text.strip():
+            inked = atom.size if inked is None else max(inked, atom.size)
     # A contents line is a title on the right and a page number on the left,
     # with the dotted leader left unread. Put the number back on that title.
     def part_text(part: list[_Atom]) -> str:
@@ -1802,15 +1847,10 @@ def _recognize_png_paddle(data: bytes):
         from core import paddle_ocr
     except Exception:
         return None
-    found = paddle_ocr.read(data, "ar")
+    # One detection pass; the page's script decides which model reads it.
+    found = paddle_ocr.read_either(data)
     if found is None:
         return None
-    arabic = sum(1 for word in found if _arabic_count(word.text) >= 2)
-    latin = sum(1 for word in found if len(re.findall(r"[A-Za-z]", word.text)) >= 3 and not _arabic_count(word.text))
-    if latin >= max(5, arabic * 2):
-        english = paddle_ocr.read(data, "en")
-        if english:
-            found = english + [word for word in found if _arabic_count(word.text) >= 3]
     found.sort(key=lambda word: ((word.y0 + word.y1) / 2, word.x0))
     lines: list[list] = []
     for word in found:
@@ -3453,7 +3493,7 @@ def _paragraphs_from_regions(
     the next block, which is what pulls a side-by-side title into the body.
     """
     try:
-        data = page.get_text("dict") or {}
+        data = page.get_text("dict", flags=TEXT_ONLY_DICT) or {}
     except Exception:
         data = {}
     regions: list[TextBlock] = []
@@ -4329,12 +4369,27 @@ def _read_page(
     return chosen_blocks
 
 
+_IMAGE_ENTRIES: dict[tuple, list] = {}
+
+
 def _image_entries(page: fitz.Page) -> list[dict]:
+    # Listing a page's images hashes each one; the readers ask several times.
+    name = getattr(page.parent, "name", "") or ""
+    # Only files on disk: a document made in memory (a rebuilt scan page)
+    # has no name, and its identity can be reused once it is closed.
+    key = (id(page.parent), name, page.number, getattr(page.parent, "page_count", 0)) if name else None
+    if key is not None and key in _IMAGE_ENTRIES:
+        return [dict(item) for item in _IMAGE_ENTRIES[key]]
     try:
         info = page.get_image_info(xrefs=True)
     except TypeError:
         info = page.get_image_info()
-    return list(info or [])
+    entries = list(info or [])
+    if key is not None:
+        if len(_IMAGE_ENTRIES) > 64:
+            _IMAGE_ENTRIES.clear()
+        _IMAGE_ENTRIES[key] = [dict(item) for item in entries]
+    return entries
 
 
 def _full_bleed(bbox, page: fitz.Page) -> bool:
@@ -7183,7 +7238,7 @@ def _text_insets(page) -> tuple | None:
     """
     lefts, rights = [], []
     width = float(page.rect.width)
-    for block in page.get_text("dict").get("blocks", []):
+    for block in page.get_text("dict", flags=TEXT_ONLY_DICT).get("blocks", []):
         for line in block.get("lines", []):
             x0, _y0, x1, _y1 = line["bbox"]
             if "".join(span.get("text", "") for span in line.get("spans", [])).strip():
