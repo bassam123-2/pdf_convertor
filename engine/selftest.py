@@ -191,6 +191,23 @@ def _paddle() -> str:
     return text
 
 
+def _convert_excel() -> str:
+    import openpyxl
+
+    from core.excel_converter import convert_pdf_to_excel
+
+    with tempfile.TemporaryDirectory(prefix="pdf_converter_test_") as work:
+        pdf = Path(work) / "sample.pdf"
+        out = Path(work) / "sample.xlsx"
+        _sample_pdf(pdf)
+        convert_pdf_to_excel(pdf, out)
+        book = openpyxl.load_workbook(str(out))
+        values = " ".join(str(cell.value) for sheet in book.worksheets for row in sheet.iter_rows() for cell in row if cell.value is not None)
+        if "Cell 2-2" not in values:
+            raise RuntimeError("the table is missing from the sheet")
+        return f"{len(book.worksheets)} sheet, table ok"
+
+
 def _convert_slides() -> str:
     from pptx import Presentation
 
@@ -224,6 +241,7 @@ def run(report_path: str = "") -> int:
     _check("windows_ocr", results, _windows_ocr)
     _check("paddle_ocr", results, _paddle)
     _check("convert", results, _convert)
+    _check("convert_excel", results, _convert_excel)
     _check("convert_slides", results, _convert_slides)
     _check("picture_reading", results, _picture_reading)
     from engine.version import VERSION

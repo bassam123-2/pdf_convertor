@@ -97,7 +97,6 @@ def serve(port: int) -> None:
         sys.stdout = sys.stdout or stream
         sys.stderr = sys.stderr or stream
     os.environ.setdefault("PDF_TOOL_DESKTOP", "1")
-    os.environ.setdefault("PDF_TOOL_HIDE_EXCEL", "1")
     from engine.host import prepare_server, server_environment
 
     os.environ.update(server_environment())
@@ -313,7 +312,6 @@ def launch() -> int:
 
     env = server_environment()
     env["PDF_TOOL_DESKTOP"] = "1"
-    env["PDF_TOOL_HIDE_EXCEL"] = "1"
     log_file = open(_home() / "logs" / "server.log", "a", encoding="utf-8")
     server = subprocess.Popen(
         _server_command(port), env=env, cwd=str(BUNDLE),
