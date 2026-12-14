@@ -88,7 +88,7 @@ binaries = []
 hiddenimports = ["excel_review", "page_images", "desktop_review", "multiprocessing", "tkinter", "tkinter.ttk", "tkinter.messagebox"]
 for package in ("core", "engine", "utils"):
     hiddenimports += collect_submodules(package)
-for package in ("fontTools", "img2table", "pdfplumber", "pdfminer", "docx", "openpyxl", "thefuzz", "rapidfuzz", "winrt", "rapidocr", "omegaconf", "shapely", "pyclipper"):
+for package in ("fontTools", "img2table", "pdfplumber", "pdfminer", "docx", "pptx", "openpyxl", "thefuzz", "rapidfuzz", "winrt", "rapidocr", "omegaconf", "shapely", "pyclipper"):
     try:
         hiddenimports += [name for name in collect_submodules(package) if ".tests" not in name]
     except Exception:
@@ -100,7 +100,7 @@ hiddenimports += [
 
 # Data files libraries read at run time: Word's blank template, the PDF
 # character maps, Streamlit's page, the fonts' metric tables.
-for package in ("streamlit", "altair", "docx", "pdfminer", "fontTools", "img2table", "openpyxl", "pypdfium2_raw", "rapidocr", "omegaconf"):
+for package in ("streamlit", "altair", "docx", "pptx", "pdfminer", "fontTools", "img2table", "openpyxl", "pypdfium2_raw", "rapidocr", "omegaconf"):
     try:
         datas += collect_data_files(package)
     except Exception:

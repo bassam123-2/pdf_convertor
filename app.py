@@ -106,6 +106,7 @@ try:
         read_word_build,
         write_word_build,
     )
+    from core.pptx_converter import PptxError, convert_pdf_to_pptx
     from core.excel_converter import ConversionError as ExcelError
     from core.excel_converter import ExtractedTable
     from core.excel_converter import (
@@ -156,6 +157,9 @@ _EXCEL_RESULT = "excel_result"
 _EXCEL_TOKEN = "excel_token"
 
 _WORD_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_PPTX_RESULT = "pptx_result"
+_PPTX_TOKEN = "pptx_token"
+_PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 _EXCEL_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 _ERROR_RULES = (
@@ -485,8 +489,8 @@ _HERO = """
 <section class="hero">
   <div class="hero-copy">
     <p class="hero-kicker">محوّل المستندات</p>
-    <h1>PDF إلى وورد وإكسل</h1>
-    <p class="lead">استخرج النصوص والفقرات إلى مستند وورد، أو الجداول وفواتير المبيعات إلى ملف إكسل. الكتابة العربية من اليمين إلى اليسار، والملف يبقى على هذا الجهاز.</p>
+    <h1>PDF إلى وورد وإكسل وباوربوينت</h1>
+    <p class="lead">استخرج النصوص والفقرات إلى مستند وورد، أو الجداول وفواتير المبيعات إلى ملف إكسل، أو الصفحات إلى شرائح باوربوينت. الكتابة العربية من اليمين إلى اليسار، والملف يبقى على هذا الجهاز.</p>
     <ul class="pills">
       <li>فقرات عربية من اليمين</li>
       <li>جداول بترويسة وحدود</li>
@@ -509,8 +513,8 @@ _HERO_WORD = """
 <section class="hero">
   <div class="hero-copy">
     <p class="hero-kicker">PDF Converter</p>
-    <h1>PDF إلى وورد</h1>
-    <p class="lead">حوّل ملف PDF إلى مستند وورد تقدر تعدّل عليه: فقرات، عناوين، جداول وصور، بالعربي والإنجليزي. كل شيء يتم على هذا الجهاز، ولا يُرفع أي ملف إلى الإنترنت.</p>
+    <h1>PDF إلى وورد وباوربوينت</h1>
+    <p class="lead">حوّل ملف PDF إلى مستند وورد أو عرض باوربوينت تقدر تعدّل عليه: فقرات، عناوين، جداول وصور، بالعربي والإنجليزي. كل شيء يتم على هذا الجهاز، ولا يُرفع أي ملف إلى الإنترنت.</p>
     <ul class="pills">
       <li>عربي وإنجليزي</li>
       <li>جداول قابلة للتعديل</li>
@@ -577,8 +581,8 @@ def _remember_upload(slot: str, uploaded) -> None:
     if uploaded is not None:
         identity = getattr(uploaded, "file_id", None) or uploaded.name
         token = f"{identity}:{uploaded.size}"
-    token_key = _WORD_TOKEN if slot == "word" else _EXCEL_TOKEN
-    result_key = _WORD_RESULT if slot == "word" else _EXCEL_RESULT
+    token_key = {"word": _WORD_TOKEN, "pptx": _PPTX_TOKEN}.get(slot, _EXCEL_TOKEN)
+    result_key = {"word": _WORD_RESULT, "pptx": _PPTX_RESULT}.get(slot, _EXCEL_RESULT)
     if st.session_state.get(token_key) != token:
         st.session_state[token_key] = token
         st.session_state.pop(result_key, None)
@@ -1048,6 +1052,228 @@ def _show_word_result() -> None:
         type="primary",
         width="stretch",
         key="word_download",
+        icon=":material/download:",
+        icon_position="right",
+    )
+
+
+def _convert_pptx(data: bytes, filename: str, password: str, mode: str, pages: str, progress=None):
+    _require_pdf(data)
+    stem = _safe_stem(filename)
+    with conversion_workspace("pdf-pptx-") as root:
+        source = root / f"{stem}.pdf"
+        target = root / f"{stem}.pptx"
+        source.write_bytes(data)
+        result = convert_pdf_to_pptx(source, target, password or "", mode=mode, pages=pages, progress=progress)
+        return read_output(target), result
+
+
+def _render_pptx() -> None:
+    form, aside = st.columns([1.55, 0.85], gap="large", vertical_alignment="top")
+    with form:
+        st.markdown(
+            """
+            <div class="tool-head">
+              <p class="eyebrow">عرض تقديمي</p>
+              <h2>PDF إلى باوربوينت</h2>
+              <p>كل صفحة في الـ PDF تصبح شريحة: النص في مربعات نص قابلة للتعديل بنفس الخط والحجم واللون، والجداول جداول باوربوينت حقيقية، والصور عناصر مستقلة، والخلفية والأشكال كما هي. العربي من اليمين إلى اليسار، والإنجليزي من اليسار.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        uploaded = st.file_uploader(
+            "ملف PDF",
+            type=["pdf"],
+            key="pptx_pdf",
+            help="يُقرأ الملف على هذا الجهاز، ويُحذف الملف المؤقت بعد إنشاء العرض.",
+        )
+        _remember_upload("pptx", uploaded)
+        if uploaded is not None:
+            st.markdown(
+                f'<p class="file-meta">{html.escape(uploaded.name)} · {_size_label(uploaded.size)}</p>',
+                unsafe_allow_html=True,
+            )
+        password = st.text_input(
+            "كلمة المرور، إن كان الملف محمياً",
+            type="password",
+            key="pptx_password",
+            help="اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.",
+        )
+        st.markdown('<div class="section-label">قبل التحويل</div>', unsafe_allow_html=True)
+        mode = st.radio(
+            "شكل الشرائح",
+            options=("editable", "picture"),
+            format_func=lambda item: {
+                "editable": "قابل للتعديل (نص وجداول وصور) - موصى به",
+                "picture": "صورة طبق الأصل لكل صفحة",
+            }[item],
+            horizontal=True,
+            key="pptx_mode",
+            help=(
+                "قابل للتعديل: النص في مربعات نص، والجداول جداول حقيقية، فوق خلفية الصفحة. "
+                "صورة طبق الأصل: كل صفحة صورة واحدة على شريحتها، لا تُعدّل لكنها مطابقة تماماً."
+            ),
+        )
+        page_spec = st.text_input(
+            "نطاق الصفحات",
+            value="",
+            key="pptx_pages",
+            placeholder="كل الصفحات، أو 1-5، أو 3,4,7",
+            help="اتركه فارغاً لتحويل كل الصفحات.",
+        )
+        if st.button(
+            "تحويل إلى باوربوينت",
+            type="primary",
+            width="stretch",
+            key="pptx_convert",
+            disabled=uploaded is None,
+        ):
+            _run_pptx(uploaded, password, str(mode or "editable"), page_spec or "")
+        _show_pptx_result()
+    with aside:
+        st.markdown(
+            _note(
+                "في ملف باوربوينت",
+                [
+                    ("شريحة لكل صفحة", "حجم الشريحة بحجم صفحة الـ PDF، فلا يتغير شكل التصميم."),
+                    ("نص قابل للتعديل", "الأسطر المتتالية في مربع واحد، والعربي يبدأ من اليمين."),
+                    ("جداول وصور", "الجداول جداول باوربوينت بألوانها وحدودها، والصور تتحرك وتتغير مقاساتها."),
+                    ("ملفات مصورة", "الصفحات الممسوحة تُقرأ كلماتها وتُكتب نصاً فوق صورة الصفحة."),
+                ],
+            ),
+            unsafe_allow_html=True,
+        )
+
+
+def _run_pptx(uploaded, password: str, mode: str, pages: str) -> None:
+    with st.status("جارٍ إنشاء الشرائح...", expanded=False) as status:
+        bar = st.progress(0.0)
+
+        def progress(done: int, total: int) -> None:
+            bar.progress(min(1.0, done / max(total, 1)), text=f"صفحة {done} من {total}")
+
+        try:
+            payload, result = _convert_pptx(uploaded.getvalue(), uploaded.name, password, mode, pages, progress)
+        except (PptxError, ValueError) as exc:
+            _fail(status, exc)
+            return
+        except Exception as exc:
+            _fail(status, exc, unexpected=True)
+            return
+        status.update(label="اكتملت الشرائح", state="complete")
+    st.session_state[_PPTX_RESULT] = {
+        "bytes": payload,
+        "name": f"{_safe_stem(uploaded.name)}.pptx",
+        "result": result,
+        "pdf": uploaded.getvalue(),
+        "pages": pages,
+    }
+    st.toast("تم إنشاء ملف باوربوينت")
+
+
+def _pptx_render_pdf(pptx_bytes: bytes) -> bytes | None:
+    """The slides printed to PDF by LibreOffice, cached per file, for the preview."""
+    key = hashlib.sha1(pptx_bytes).hexdigest()
+    cached = st.session_state.get("_pptx_preview_pdf")
+    if cached and cached.get("key") == key:
+        return cached.get("pdf")
+    from core.visual_check import RenderError, render_slides
+
+    data = None
+    with conversion_workspace("pdf-pptx-preview-") as root:
+        source = root / "preview.pptx"
+        target = root / "preview.pdf"
+        source.write_bytes(pptx_bytes)
+        try:
+            render_slides(source, target)
+            data = target.read_bytes()
+        except (RenderError, OSError):
+            data = None
+    st.session_state["_pptx_preview_pdf"] = {"key": key, "pdf": data}
+    return data
+
+
+def _pptx_visual_preview(record: dict) -> None:
+    pptx_bytes = record.get("bytes")
+    pdf_bytes = record.get("pdf")
+    if not pptx_bytes:
+        return
+    st.markdown('<div class="section-label">معاينة قبل التنزيل</div>', unsafe_allow_html=True)
+    with st.spinner("جارٍ تجهيز المعاينة…"):
+        printed = _pptx_render_pdf(pptx_bytes)
+    if not printed:
+        st.caption("المعاينة تحتاج LibreOffice على هذا الجهاز. الملف نفسه جاهز للتنزيل.")
+        return
+    slides = _page_count(printed)
+    if slides < 1:
+        return
+    chosen: list[int] = []
+    if pdf_bytes:
+        try:
+            from core.pptx_converter import parse_pages
+
+            chosen = parse_pages(record.get("pages") or "", _page_count(pdf_bytes))
+        except Exception:
+            chosen = []
+    token = st.session_state.get(_PPTX_TOKEN) or "pptx"
+    key = f"pptx_preview_{token}"
+    current = min(max(int(st.session_state.get(key, 1)), 1), slides)
+    if slides > 1:
+        current = st.select_slider(
+            "شريحة",
+            options=list(range(1, slides + 1)),
+            value=current,
+            key=f"{key}_slider",
+            label_visibility="collapsed",
+            format_func=lambda number: f"شريحة {number} من {slides}",
+        )
+    st.session_state[key] = current
+    left, right = st.columns(2)
+    with right:
+        st.caption("الشريحة (عرض LibreOffice)")
+        image = _page_png(printed, current)
+        if image:
+            st.image(image, width="stretch")
+    with left:
+        st.caption("الأصل PDF")
+        if pdf_bytes and current - 1 < len(chosen):
+            image = _page_png(pdf_bytes, chosen[current - 1] + 1)
+            if image:
+                st.image(image, width="stretch")
+
+
+def _show_pptx_result() -> None:
+    record = st.session_state.get(_PPTX_RESULT)
+    if not record:
+        return
+    result = record["result"]
+    st.success("العرض جاهز للتنزيل.", title="تم إنشاء ملف باوربوينت")
+    slides, boxes, tables, pictures = st.columns(4)
+    slides.metric("الشرائح", result.slides)
+    boxes.metric("مربعات النص", result.text_boxes)
+    tables.metric("الجداول", result.tables)
+    pictures.metric("الصور", result.pictures)
+    remarks = []
+    if result.rebuilt:
+        remarks.append(f"{result.rebuilt} صفحة ممسوحة أُعيد بناؤها بتنسيقها.")
+    if result.scanned:
+        remarks.append(f"{result.scanned} صفحة ممسوحة قُرئت كلماتها من الصورة.")
+    if result.picture_slides and record.get("result") and result.picture_slides < result.slides:
+        remarks.append(f"{result.picture_slides} صفحة بقيت صورة لأن نصها لا يمكن فصله عن الرسم.")
+    if remarks:
+        st.info("\n\n".join(remarks))
+    if result.notes:
+        with st.expander("تفاصيل تقنية عن القراءة", expanded=False):
+            st.caption("\n\n".join(f"• {item}" for item in result.notes[:80]))
+    _pptx_visual_preview(record)
+    st.download_button(
+        "تنزيل ملف باوربوينت",
+        data=record["bytes"],
+        file_name=record["name"],
+        mime=_PPTX_MIME,
+        type="primary",
+        width="stretch",
+        key="pptx_download",
         icon=":material/download:",
         icon_position="right",
     )
@@ -3570,7 +3796,7 @@ def _page_icon():
 
 def main() -> None:
     st.set_page_config(
-        page_title="PDF Converter" if _desktop() else "محوّل PDF إلى وورد وإكسل",
+        page_title="PDF Converter" if _desktop() else "محوّل PDF إلى وورد وإكسل وباوربوينت",
         page_icon=_page_icon(),
         layout="wide",
         initial_sidebar_state="collapsed",
@@ -3603,13 +3829,19 @@ def main() -> None:
         st.exception(_IMPORT_ERROR)
         return
     if _excel_hidden():
-        _render_word()
+        word_tab, pptx_tab = st.tabs(["PDF إلى وورد", "PDF إلى باوربوينت"])
+        with word_tab:
+            _render_word()
+        with pptx_tab:
+            _render_pptx()
     else:
-        word_tab, excel_tab = st.tabs(["PDF إلى وورد", "PDF إلى إكسل"])
+        word_tab, excel_tab, pptx_tab = st.tabs(["PDF إلى وورد", "PDF إلى إكسل", "PDF إلى باوربوينت"])
         with word_tab:
             _render_word()
         with excel_tab:
             _render_excel()
+        with pptx_tab:
+            _render_pptx()
     st.markdown(
         '<p class="foot">تُعالج الملفات على هذا الجهاز.</p>',
         unsafe_allow_html=True,

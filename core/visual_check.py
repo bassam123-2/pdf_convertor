@@ -382,3 +382,14 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def render_slides(pptx_path: str | Path, pdf_path: str | Path) -> str:
+    """Print a PowerPoint file to PDF with LibreOffice, for the preview."""
+    source = Path(pptx_path).resolve()
+    target = Path(pdf_path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        target.unlink()
+    _render_with_libreoffice(source, target)
+    return "libreoffice"
