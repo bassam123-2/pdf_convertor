@@ -200,23 +200,34 @@ def write_paragraph(host, block, conv) -> None:
 
     # A fixed family for the whole file wins over the PDF's own family.
     family = "" if _FONT.get() else (getattr(block, "font", "") or "")
-    for part in _split_scripts(text):
-        run = paragraph.add_run(part)
-        conv._set_run_font(run, size, bool(block.bold or heading), part)
-        if family:
-            fonts = run._element.get_or_add_rPr().find(qn("w:rFonts"))
-            if fonts is not None:
-                for slot in ("w:ascii", "w:hAnsi", "w:cs"):
-                    fonts.set(qn(slot), family)
-        if getattr(block, "color", ""):
-            try:
-                from docx.shared import RGBColor
-
-                run.font.color.rgb = RGBColor.from_string(block.color.lstrip("#").upper()[:6])
-            except Exception:
-                pass
+    styled = list(getattr(block, "runs", None) or [])
+    if styled and english:
+        # A bold lead-in or a coloured word keeps its own style.
+        pieces = [(re.sub(r"\s+", " ", piece), bool(bold), colour) for piece, bold, colour in styled]
+        if re.sub(r"\s+", "", "".join(piece for piece, _b, _c in pieces)) != re.sub(r"\s+", "", text):
+            pieces = [(text, bool(block.bold), "")]
+    else:
+        pieces = [(text, bool(block.bold), "")]
+    for index, (piece, piece_bold, piece_colour) in enumerate(pieces):
+        if index == 0:
+            piece = piece.lstrip()
+        if index == len(pieces) - 1:
+            piece = piece.rstrip()
+        if piece:
+            _write_runs(paragraph, piece, size, piece_bold or heading, piece_colour or getattr(block, "color", ""), conv, family)
     paragraph.paragraph_format.space_before = Pt(max(0.0, float(block.gap_before or 0.0)))
     paragraph.paragraph_format.space_after = Pt(0)
+    indent = float(getattr(block, "indent", 0.0) or 0.0)
+    hanging = float(getattr(block, "hanging", 0.0) or 0.0)
+    if english and block.align not in {"center", "right"}:
+        if hanging > 0:
+            # A numbered item: its lines start under its text, the number
+            # hangs to the left, where the page set it.
+            margin = float(getattr(block, "list_margin", 0.0) or 0.0)
+            paragraph.paragraph_format.left_indent = Pt(margin + hanging)
+            paragraph.paragraph_format.first_line_indent = Pt(-hanging)
+        elif indent > 0:
+            paragraph.paragraph_format.left_indent = Pt(indent)
     pitch = getattr(block, "pitch_ratio", None)
     if pitch:
         # The PDF's own baseline distance, never tighter than the letters need.
@@ -228,6 +239,25 @@ def write_paragraph(host, block, conv) -> None:
         paragraph.paragraph_format.line_spacing = 1.0
     if block.fill:
         conv._shade_box(paragraph._p.get_or_add_pPr(), block.fill)
+
+
+def _write_runs(paragraph, text: str, size: float, bold: bool, colour: str, conv, family: str = "") -> None:
+    """One styled piece of a paragraph, split where the script changes."""
+    for part in _split_scripts(text):
+        run = paragraph.add_run(part)
+        conv._set_run_font(run, size, bool(bold), part)
+        if family:
+            fonts = run._element.get_or_add_rPr().find(qn("w:rFonts"))
+            if fonts is not None:
+                for slot in ("w:ascii", "w:hAnsi", "w:cs"):
+                    fonts.set(qn(slot), family)
+        if colour:
+            try:
+                from docx.shared import RGBColor
+
+                run.font.color.rgb = RGBColor.from_string(colour.lstrip("#").upper()[:6])
+            except Exception:
+                pass
 
 
 def _split_scripts(text: str) -> list[str]:
@@ -250,8 +280,19 @@ def _write_blocks(host, blocks: list, width_pt: float, height_pt: float, documen
 
     blocks = conv_merge(blocks)
     _gaps(blocks)
+    previous_kind = ""
     for block in blocks:
         kind = _kind(block)
+        if kind == "table" and previous_kind == "table":
+            # Two tables back to back become one in Word (and the second's
+            # widths then bend the first): a hairline paragraph keeps them apart.
+            from docx.shared import Pt as _Pt
+
+            spacer = host.add_paragraph()
+            spacer.paragraph_format.space_before = _Pt(0)
+            spacer.paragraph_format.space_after = _Pt(0)
+            spacer.paragraph_format.line_spacing = _Pt(1)
+        previous_kind = kind
         if kind == "table":
             conv._add_table(host, block, int(width_pt * 12700), height_pt)
             counts["tables"] = counts.get("tables", 0) + 1
@@ -305,7 +346,16 @@ def conv_merge(blocks: list) -> list:
     """Join consecutive lines of one paragraph (shared with the frame writer)."""
     from core.html_layout import merge_paragraphs
 
-    return merge_paragraphs(blocks)
+    merged = merge_paragraphs(blocks)
+    texts = [b for b in merged if _kind(b) == "text"]
+    if texts:
+        left = min(_box(b)[0] for b in texts)
+        for block in texts:
+            if getattr(block, "hanging", 0.0):
+                # How far the item's number sits in from the text column.
+                inset = _box(block)[0] - left
+                block.list_margin = inset if 2.0 <= inset <= 40.0 else 0.0
+    return merged
 
 
 def _column_table(document, conv, widths_pt: list[float]):
@@ -465,6 +515,9 @@ def blocks_from_faithful(page, payload) -> list:
             from core.font_catalog import _spaced
 
             block.font = _spaced(max(fonts, key=fonts.get))
+        styled = _styled_runs(chunks)
+        if styled:
+            block.runs = styled
         if entry:
             # A contents line: title, dotted leader, page number at the far end.
             block.role = "toc"
@@ -521,10 +574,163 @@ def blocks_from_faithful(page, payload) -> list:
                 continue
         blocks.append(ImageBlock((rect.x0, rect.y0, rect.x1, rect.y1), data, rect.width, rect.height, "center"))
     blocks = _vector_figures(page, blocks)
+    blocks = _banner_rows(page, blocks)
     blocks = _media_rows(page, blocks)
     _line_pitch(blocks)
     _set_alignment(blocks, float(page.rect.width))
     return blocks
+
+
+def _styled_runs(chunks: list) -> list:
+    """
+    The line's text in pieces of one weight and colour, when it mixes them
+    (a bold lead-in, a coloured word); empty for a line in one style.
+    """
+    spaced = any(not (chunk.text or "").strip() for chunk in chunks)
+    pieces: list[list] = []
+    for chunk in chunks:
+        text = chunk.text or ""
+        colour = (chunk.color or "").lstrip("#").upper()
+        colour = "" if colour in {"", "000000", "000"} else colour
+        bold = bool(chunk.bold)
+        if not text.strip() and pieces:
+            pieces[-1][0] += text  # a space goes with the words before it
+            continue
+        joint = "" if spaced or not pieces else " "
+        if pieces and (pieces[-1][1], pieces[-1][2]) == (bold, colour):
+            pieces[-1][0] += joint + text
+        else:
+            if pieces:
+                pieces[-1][0] += joint
+            pieces.append([text, bold, colour])
+    pieces = [piece for piece in pieces if piece[0]]
+    if len(pieces) < 2:
+        return []
+    return [(re.sub(r"\s+", " ", text), bold, colour) for text, bold, colour in pieces]
+
+
+def _banner_rows(page, blocks: list) -> list:
+    """
+    A coloured bar across the page with a logo and words on it (a letter's
+    masthead, a report's title bar) becomes one shaded row of cells.
+
+    Written one under another, the logo, the name and the tagline would
+    leave the bar and stack down the page. A borderless row in the bar's
+    colour keeps them side by side, on the bar, and editable.
+    """
+    import fitz
+
+    from core.docx_converter import TableBlock
+    from core.table_rebuild import visible_drawings
+
+    width = float(page.rect.width)
+    bars = []
+    for drawing in visible_drawings(page):
+        rect = drawing.get("rect")
+        fill = drawing.get("fill")
+        if rect is None or not fill or len(fill) < 3:
+            continue
+        colour = "".join(f"{int(round(max(0.0, min(1.0, c)) * 255)):02X}" for c in fill[:3])
+        if _light(colour):
+            continue
+        if rect.width < 60 or not (12 <= rect.height <= 140):
+            continue
+        bars.append((fitz.Rect(rect), colour))
+    if not bars:
+        return blocks
+    kept = list(blocks)
+    for bar, colour in bars:
+        inside = [
+            b for b in kept
+            if _kind(b) in {"text", "image"}
+            and bar.contains(fitz.Point((_box(b)[0] + _box(b)[2]) / 2, (_box(b)[1] + _box(b)[3]) / 2))
+        ]
+        texts = [b for b in inside if _kind(b) == "text"]
+        if not texts or any(len((b.text or "")) > 80 for b in texts):
+            continue
+        # A bar across the page carries a masthead (two or more items); a
+        # shorter bar is a label set on its own colour ("December 14th").
+        wide = bar.width >= width * 0.6
+        if wide and len(inside) < 2:
+            continue
+        if not wide:
+            # One line of words on the bar ("December", "14th", "2026").
+            middles = [(_box(b)[1] + _box(b)[3]) / 2 for b in inside]
+            if len(texts) != len(inside) or bar.width > width * 0.7 or max(middles) - min(middles) > 6:
+                continue
+            inside = [_merged_line(inside)]
+            texts = inside
+        # Items a clear gap apart are cells; a logo is a cell of its own.
+        inside.sort(key=lambda b: _box(b)[0])
+        cells: list[list] = []
+        for block in inside:
+            if cells and _kind(block) == "text" and _kind(cells[-1][-1]) == "text" and _box(block)[0] - max(_box(b)[2] for b in cells[-1]) < 24:
+                cells[-1].append(block)
+            else:
+                cells.append([block])
+        if wide and len(cells) < 2:
+            continue
+        edges = [bar.x0]
+        for left, right in zip(cells, cells[1:]):
+            edges.append((max(_box(b)[2] for b in left) + min(_box(b)[0] for b in right)) / 2)
+        edges.append(bar.x1)
+        row: list[str] = []
+        styles: dict = {}
+        aligns: dict = {}
+        images = []
+        sizes = []
+        for column, cell in enumerate(cells):
+            aligns[(0, column)] = ("left", "center")
+            if _kind(cell[0]) == "image":
+                image = cell[0]
+                x0, y0, x1, y1 = _box(image)
+                images.append((0, column, image.data, x1 - x0, y1 - y0))
+                row.append("")
+                continue
+            cell.sort(key=lambda b: (_box(b)[1], _box(b)[0]))
+            runs = []
+            for index, block in enumerate(cell):
+                if index:
+                    runs.append(("\n" if _box(block)[1] >= _box(cell[index - 1])[3] - 1 else " ", False, False, ""))
+                runs.append(((block.text or "").strip(), bool(block.bold), False, getattr(block, "color", "") or "FFFFFF"))
+                sizes.append(float(block.size or 10))
+            styles[(0, column)] = runs
+            row.append("".join(text for text, *_rest in runs))
+            if column == len(cells) - 1 and bar.x1 - max(_box(b)[2] for b in cell) < bar.width * 0.15:
+                aligns[(0, column)] = ("right", "center")
+        block = TableBlock(
+            (bar.x0, bar.y0, bar.x1, bar.y1),
+            [row],
+            [[colour] * len(row)],
+            widths=[edges[i + 1] - edges[i] for i in range(len(row))],
+            rules=False,
+            images=images,
+            styles=styles,
+            aligns=aligns,
+        )
+        if sizes:
+            sizes.sort()
+            block.fit_scale = max(0.6, min(1.6, sizes[len(sizes) // 2] / 11.0))
+        block.grow = True
+        block.min_heights = [bar.height]
+        if not wide:
+            block.natural_width = bar.width
+        kept = [b for b in kept if b not in inside]
+        kept.append(block)
+    kept.sort(key=lambda b: (_box(b)[1], -_box(b)[2]))
+    return kept
+
+
+def _merged_line(blocks: list):
+    """Pieces of one printed line as one text block, left to right."""
+    import copy
+
+    ordered = sorted(blocks, key=lambda b: _box(b)[0])
+    merged = copy.copy(ordered[0])
+    merged.text = " ".join((b.text or "").strip() for b in ordered if (b.text or "").strip())
+    merged.bbox = (min(_box(b)[0] for b in ordered), min(_box(b)[1] for b in ordered),
+                   max(_box(b)[2] for b in ordered), max(_box(b)[3] for b in ordered))
+    return merged
 
 
 def _media_rows(page, blocks: list) -> list:
@@ -825,6 +1031,10 @@ def _set_alignment(blocks: list, page_width: float) -> None:
         middle = (x0 + x1) / 2.0
         if abs(middle - (left + right) / 2.0) <= width * 0.06 and x0 - left > width * 0.08 and right - x1 > width * 0.08:
             block.align = "center"
+        elif _latin(block.text or "") and x0 - left > width * 0.3 and (x1 - x0) < width * 0.6:
+            # An English line set well in from the margin (a signature's
+            # name and title under it) keeps its indent.
+            block.indent = x0 - left
 
 
 def _light(colour: str) -> bool:

@@ -32,7 +32,7 @@ _ENGINES: dict[str, object] = {}
 _LOCK = threading.Lock()
 _MEMORY: dict[str, list] = {}
 # Change it when the reading changes (models, word joining), so old words are not reused.
-_MODEL_STAMP = b"v5-mobile-4"
+_MODEL_STAMP = b"v5-mobile-15"
 
 
 @dataclass
@@ -258,6 +258,211 @@ def _join_dates(words: list[PaddleWord]) -> list[PaddleWord]:
     return sorted(out, key=lambda w: rank.get(id(w), original.get(id(w), 0)))
 
 
+_AFTER_I = {
+    "am", "have", "had", "was", "will", "would", "shall", "should", "can", "could", "may", "might", "must",
+    "do", "did", "also", "therefore", "hereby", "took", "think", "believe", "hope", "ask", "request", "trust",
+    "confirm", "look", "write", "wish", "want", "need", "remain", "agree", "understand", "note", "see",
+}
+
+
+def _english_i(words: list[PaddleWord]) -> list[PaddleWord]:
+    """
+    "1 am", "l have": the word I, read as a digit one or a small L.
+
+    In a sans-serif type the capital I, the one and the small L are a bar
+    each. A bar standing alone becomes I when a sentence starts there (the
+    line's start, or after . ! ? :) and a lowercase word follows, or when
+    the next word is one I usually comes before ("am", "have", "therefore").
+    "Charter 1 provides" keeps its one.
+    """
+    rows: list[list[PaddleWord]] = []
+    for word in sorted(words, key=lambda w: ((w.y0 + w.y1) / 2, w.x0)):
+        middle = (word.y0 + word.y1) / 2
+        if rows and abs(middle - (rows[-1][0].y0 + rows[-1][0].y1) / 2) <= (word.y1 - word.y0) * 0.45:
+            rows[-1].append(word)
+        else:
+            rows.append([word])
+    changed: dict[int, str] = {}
+    for row in rows:
+        row.sort(key=lambda w: w.x0)
+        tokens = [(id(w), k, t) for w in row for k, t in enumerate(w.text.split(" "))]
+        for n, (owner, k, token) in enumerate(tokens):
+            # "1nternal", "1ndependent": a capital I read as a one at the
+            # head of a lower-case word.
+            if re.fullmatch(r"[1|]n[a-z]{3,}[.,;:]?", token):
+                text = changed.get(owner, next(w.text for w in row if id(w) == owner))
+                pieces = text.split(" ")
+                pieces[k] = "I" + token[1:]
+                changed[owner] = " ".join(pieces)
+                continue
+            if token not in ("1", "l", "|"):
+                continue
+            after = tokens[n + 1][2] if n + 1 < len(tokens) else ""
+            before = tokens[n - 1][2] if n else ""
+            if not after or not re.match(r"[a-z]", after) or _ARABIC.search(after):
+                continue
+            starts = not before or before[-1:] in ".!?:;"
+            if starts or after.lower().strip(",.") in _AFTER_I:
+                text = changed.get(owner, next(w.text for w in row if id(w) == owner))
+                pieces = text.split(" ")
+                pieces[k] = "I"
+                changed[owner] = " ".join(pieces)
+    if not changed:
+        return words
+    return [PaddleWord(changed[id(w)], w.x0, w.y0, w.x1, w.y1, w.score) if id(w) in changed else w for w in words]
+
+
+def _lower_small_words(words: list[PaddleWord]) -> list[PaddleWord]:
+    """
+    "is" read "IS": a two-letter capital word set no taller than the small
+    letters around it, between lower-case words, is lower case.
+    """
+    out = list(words)
+    for index, word in enumerate(out):
+        text = word.text.strip()
+        if len(text) != 2 or not text.isalpha() or not text.isascii() or not text.isupper():
+            continue
+        tall = word.y1 - word.y0
+        middle = (word.y0 + word.y1) / 2
+        row = [w for w in out if w is not word and abs((w.y0 + w.y1) / 2 - middle) <= max(tall, w.y1 - w.y0) * 0.6]
+        left = [w for w in row if w.x1 <= word.x0 + 2]
+        right = [w for w in row if w.x0 >= word.x1 - 2]
+        if not left or not right:
+            continue
+        before = max(left, key=lambda w: w.x1)
+        after = min(right, key=lambda w: w.x0)
+        if not (before.text.strip()[-1:].islower() and after.text.strip()[:1].islower()):
+            continue
+        if tall > 0.8 * min(before.y1 - before.y0, after.y1 - after.y0):
+            continue
+        out[index] = PaddleWord(text.lower(), word.x0, word.y0, word.x1, word.y1, word.score)
+    return out
+
+
+def _lone_characters(engine, png: bytes, words: list[PaddleWord]) -> list[PaddleWord]:
+    """
+    A word of one character ("I", "1", "&") standing alone on a line.
+
+    The detector skips a box that thin, so "I have today replied" was read
+    "have today replied". Ink on a text line that no word covers, the size
+    of a letter or two, is read here by itself, with the recogniser only.
+    """
+    import cv2
+    import numpy as np
+
+    if not words:
+        return []
+    picture = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if picture is None:
+        return []
+    _threshold, ink = cv2.threshold(picture, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    height_px, width_px = ink.shape
+    lines: list[list[PaddleWord]] = []
+    for word in sorted(words, key=lambda w: (w.y0 + w.y1) / 2):
+        middle = (word.y0 + word.y1) / 2
+        if lines and abs(middle - sum((w.y0 + w.y1) / 2 for w in lines[-1]) / len(lines[-1])) <= (word.y1 - word.y0) * 0.4:
+            lines[-1].append(word)
+        else:
+            lines.append([word])
+    found: list[PaddleWord] = []
+    for line in lines:
+        heights = sorted(w.y1 - w.y0 for w in line)
+        tall = heights[len(heights) // 2]
+        if tall < 8:
+            continue
+        top = int(max(0, sorted(w.y0 for w in line)[len(line) // 2]))
+        bottom = int(min(height_px, sorted(w.y1 for w in line)[len(line) // 2]))
+        left = int(max(0, min(w.x0 for w in line) - 2.5 * tall))
+        right = int(min(width_px, max(w.x1 for w in line) + 2.5 * tall))
+        band = ink[top:bottom, left:right].copy()
+        if band.size == 0:
+            continue
+        for w in words:
+            # Only words on this line: the padded boxes of the lines above and
+            # below reach a few pixels into the band, and blanked whole columns.
+            if min(w.y1, bottom) - max(w.y0, top) < 0.5 * (bottom - top):
+                continue
+            band[:, max(0, int(w.x0 - 3) - left): max(0, int(w.x1 + 3) - left)] = 0
+        columns = band.max(axis=0) > 0
+        x = 0
+        while x < len(columns):
+            if not columns[x]:
+                x += 1
+                continue
+            start = x
+            while x < len(columns) and columns[x]:
+                x += 1
+            # A small gap inside one letter (the bar of a "1") is the same piece.
+            while x + 2 < len(columns) and columns[x + 1: x + 3].any():
+                x += 1
+                while x < len(columns) and columns[x]:
+                    x += 1
+            piece = band[:, start:x]
+            rows = np.where(piece.max(axis=1) > 0)[0]
+            wide = x - start
+            if len(rows) == 0 or not (max(2.0, 0.05 * tall) <= wide <= 1.4 * tall) or (rows[-1] - rows[0]) < 0.45 * tall:
+                continue
+            x0, x1 = left + start, left + x
+            text, score = _read_piece(engine, picture, line, x0, x1, top, bottom, tall)
+            if not text or len(text) > 3 or score < 0.6:
+                continue
+            if not text.strip(".,'`’‘·:;-_"):
+                continue  # a speck read as a stop: a lone stop between words is dust
+            if x1 - x0 < 0.3 * tall:
+                # A bar's box is as thin as its stroke; the letter's own
+                # width keeps it from being taken for a speck later on.
+                centre, half = (x0 + x1) / 2, 0.15 * tall
+                x0, x1 = int(centre - half), int(centre + half + 1)
+            found.append(PaddleWord(text, float(x0), float(top), float(x1), float(bottom), score * 100.0))
+    return found
+
+
+def _read_piece(engine, picture, line: list[PaddleWord], x0: int, x1: int, top: int, bottom: int, tall: float) -> tuple[str, float]:
+    """
+    One small piece of ink, read with the word beside it for context.
+
+    A bar alone is "I", "1", "l" or "|" to the recogniser, at a low score.
+    Read together with the next word ("I took"), the recogniser sees a line
+    of text; the part before the known word is the piece.
+    """
+    import cv2
+
+    height_px, width_px = picture.shape[:2]
+
+    def recognise(a: int, b: int) -> tuple[str, float]:
+        crop = picture[max(0, top - 4): min(height_px, bottom + 4), max(0, a): min(width_px, b)]
+        if crop.size == 0:
+            return "", 0.0
+        result = engine(cv2.cvtColor(crop, cv2.COLOR_GRAY2BGR), use_det=False, use_cls=False, use_rec=True)
+        texts = list(result.txts or ())
+        scores = list(result.scores or ())
+        if not texts or not scores:
+            return "", 0.0
+        return _logical(str(texts[0] or "")).strip(), float(scores[0])
+
+    after = [w for w in line if w.x0 >= x1 - 1 and w.x0 - x1 <= tall * 1.2 and " " not in w.text.strip()]
+    if after:
+        nxt = min(after, key=lambda w: w.x0)
+        text, score = recognise(x0 - 6, int(nxt.x1) + 4)
+        known = nxt.text.strip()
+        if known and text.endswith(known):
+            piece = text[: -len(known)].strip()
+            if piece and score >= 0.6:
+                return piece, score
+    before = [w for w in line if w.x1 <= x0 + 1 and x0 - w.x1 <= tall * 1.2 and " " not in w.text.strip()]
+    if before:
+        # The last piece on a line ("... compliance. I") is read with the
+        # word before it instead.
+        prev = max(before, key=lambda w: w.x1)
+        text, score = recognise(int(prev.x0) - 4, x1 + 6)
+        known = prev.text.strip()
+        if known and text.startswith(known):
+            piece = text[len(known):].strip()
+            if piece and score >= 0.6:
+                return piece, score
+    return recognise(x0 - 6, x1 + 6)
+
+
 def _cache_file(key: str) -> Path | None:
     try:
         from engine.paths import cache_dir
@@ -323,7 +528,7 @@ def read(png: bytes, language: str = "ar") -> list[PaddleWord] | None:
     if engine is None:
         return None
     try:
-        result = engine(png)
+        result = engine(png, use_det=True, use_cls=False, use_rec=True)
     except Exception:
         return None
     words: list[PaddleWord] = []
@@ -334,6 +539,10 @@ def read(png: bytes, language: str = "ar") -> list[PaddleWord] | None:
         xs = [float(point[0]) for point in box]
         ys = [float(point[1]) for point in box]
         words.append(PaddleWord(text, min(xs), min(ys), max(xs), max(ys), float(score) * 100.0))
-    words = _join_number_pieces(_join_dates(words))
+    try:
+        words += _lone_characters(engine, png, words)
+    except Exception:
+        pass
+    words = _lower_small_words(_english_i(_join_number_pieces(_join_dates(words))))
     _store(key, words)
     return list(words)

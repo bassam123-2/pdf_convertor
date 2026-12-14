@@ -163,6 +163,12 @@ class WordPage:
     # True when an editable page was read the earlier way and is written in
     # positioned frames instead of flowing paragraphs.
     frames: bool = False
+    # The family this page's text is written in, when it differs from the
+    # document's (a scan rebuilt from its picture keeps a sans face).
+    font: str = ""
+    # Left, top, right, bottom page margins in points, when this page's own
+    # measure differs from the document's (a rebuilt scan keeps its margins).
+    insets: tuple | None = None
 
 
 @dataclass
@@ -212,6 +218,11 @@ class TableBlock:
     centered: bool = False
     # How the printed cell sets its text, {(row, column): (horizontal, vertical)}.
     aligns: dict = field(default_factory=dict)
+    # Rows keep at least their room and grow with their text (a rebuilt
+    # scan's table: the Word font is not the scan's, so no row is clipped).
+    grow: bool = False
+    # The least height of each row, in points (a banner keeps its depth).
+    min_heights: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -4940,6 +4951,14 @@ def _definition_weights(rows: list[list[str]], widths: list[float], columns: int
     measured = False
     if widths and len(widths) >= 2 and sum(widths[:2]) > 0:
         measured = widths[0] / sum(widths[:2]) <= 0.42
+    if measured and widths[0] > 0:
+        # English labels ("TO:", "SUBJECT:") in a column drawn wide enough
+        # for them keep the drawn widths: the letter's own layout.
+        labels = [str((list(row) + [""])[0]).strip() for row in rows]
+        latin = all(not _arabic_count(label) for label in labels)
+        longest = max((len(line) for label in labels for line in label.splitlines()), default=0)
+        if latin and 0 < longest * 5.5 <= widths[0]:
+            return None
     if narrow or measured:
         return [30.0, 70.0]
     return None
@@ -5018,6 +5037,11 @@ def _add_table(
             weights.append(float(max(longest, 6)))
     total = sum(weights) or 1.0
     width_dxa = max(1, int(content_width_emu / 635))
+    natural = float(getattr(block, "natural_width", 0.0) or 0.0)
+    if natural > 0:
+        # A bar narrower than the text column (a date on its own colour)
+        # keeps its printed width instead of spanning the page.
+        width_dxa = min(width_dxa, max(600, int(natural * 20)))
     column_dxa = [max(600, int(width_dxa * weight / total)) for weight in weights]
     scale = width_dxa / max(sum(column_dxa), 1)
     column_dxa = [max(500, int(value * scale)) for value in column_dxa]
@@ -5079,6 +5103,8 @@ def _add_table(
             paragraph.paragraph_format.line_spacing = 1.0
             if block.centered or horizontal == "center":
                 paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            elif horizontal == "right":
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
             # A cell's own paragraphs stay apart (a title, a name, "Venue:").
             parts = [_clean_flow_text(part) for part in (text or "").split("\n")]
             parts = [part for part in parts if part]
@@ -5166,7 +5192,7 @@ def _add_table(
     _pad_table_cells(table, 100 if defined else 80, 60 if defined else 40)
     _fit_table_height(table, _row_heights(block, content_width_emu / 12700.0, max_height_pt))
     grows = {entry[0] for entry in block.images or []}
-    if block.spans:
+    if block.spans or getattr(block, "grow", False):
         # A table read from its drawn borders: rows keep at least their
         # printed room and grow when the Word font needs more.
         grows = set(range(len(table.rows)))
@@ -5217,6 +5243,13 @@ def _row_heights(block: TableBlock, width_pt: float, max_height_pt: float | None
         widths = [max(24.0, width_pt * (value / weight_total)) for value in block.widths]
     else:
         widths = [width_pt / columns] * columns
+    least = list(getattr(block, "min_heights", None) or [])
+    if getattr(block, "grow", False) and len(least) == len(block.rows):
+        # Rows that grow with their text start at their printed depth.
+        total = sum(least)
+        if max_height_pt and total > max_height_pt > 0:
+            least = [height * max_height_pt / total for height in least]
+        return least
     heights: list[float] = []
     for row in block.rows:
         lines = 1
@@ -5224,6 +5257,9 @@ def _row_heights(block: TableBlock, width_pt: float, max_height_pt: float | None
             column_width = widths[index] if index < len(widths) else width_pt / columns
             lines = max(lines, sum(_line_count(part, column_width * 0.92, font) for part in (cell or "").split("\n")))
         heights.append(lines * font * 1.25 + 2.0)
+    for index, least in enumerate(getattr(block, "min_heights", None) or []):
+        if index < len(heights):
+            heights[index] = max(heights[index], float(least))
     total = sum(heights)
     if max_height_pt and total > max_height_pt > 0:
         factor = max_height_pt / total
@@ -7067,6 +7103,9 @@ def _capture_flow(
             record = WordPage(page_number, [], width, height, kind="scan")
             record.faithful = form
             return record
+        rebuilt = _rebuilt_scan(page, page_number, notes, repair)
+        if rebuilt is not None:
+            return rebuilt
         try:
             payload = faithful.read_page(page, repair, background=False, from_picture=True)
         except Exception:
@@ -7078,6 +7117,90 @@ def _capture_flow(
             blocks = _with_picture_tables(page, blocks)
             return WordPage(page_number, blocks, width, height, kind="scan")
     return _positioned(fallback or _capture_page, page, plumber_page, background_xrefs, furniture, schema, page_number, notes, options, repair)
+
+
+def _rebuilt_scan(page, page_number: int, notes: list[str], repair: str = "") -> WordPage | None:
+    """
+    A neat scanned page (a printed letter, a report) rebuilt as a text page.
+
+    The words, their colours, sizes and weight, the coloured bars, the ruled
+    lines and the logos are taken from the picture and drawn again as a
+    digital page; that page is then read like any digital page, so its
+    tables, shading and headings come out as they look. A page the rebuild
+    does not suit (handwriting, Arabic, a weak reading) returns None.
+    """
+    if os.environ.get("PDF_TOOL_SCAN_REBUILD", "1") == "0":
+        return None
+    from core import faithful, scan_rebuild
+    from core.flow_layout import blocks_from_faithful, page_flows_well
+
+    try:
+        rebuilt = scan_rebuild.rebuild_page(page)
+    except Exception as exc:
+        notes.append(f"Page {page_number}: the scan rebuild failed ({exc}).")
+        return None
+    if rebuilt is None:
+        return None
+    try:
+        payload = faithful.read_page(rebuilt.page, repair, background=False)
+        if payload is None or not (payload.lines or payload.tables):
+            return None
+        flows, _why = page_flows_well(rebuilt.page, payload)
+        if not flows:
+            return None
+        blocks = _without_running_pictures(rebuilt.page, blocks_from_faithful(rebuilt.page, payload))
+        for block in blocks:
+            if isinstance(block, TableBlock):
+                block.grow = True
+                # The rows' printed depth: each row grows past it only when
+                # the Word font needs more room.
+                source = next((t for t in payload.tables if tuple(round(v, 1) for v in t.bbox) == tuple(round(v, 1) for v in block.bbox)), None)
+                if source is not None and getattr(source, "heights", None) and len(source.heights) == len(block.rows):
+                    block.min_heights = [float(h) * 0.9 for h in source.heights]
+        insets = _text_insets(rebuilt.page)
+    except Exception as exc:
+        notes.append(f"Page {page_number}: the rebuilt scan could not be read ({exc}).")
+        return None
+    finally:
+        try:
+            rebuilt.document.close()
+        except Exception:
+            pass
+    notes.append(f"Page {page_number}: no text layer; the page was rebuilt from its picture with its layout.")
+    width = float(page.rect.width)
+    height = float(page.rect.height)
+    record = WordPage(page_number, blocks, width, height, kind="scan", font=_REBUILT_FONT)
+    record.insets = insets
+    return record
+
+
+def _text_insets(page) -> tuple | None:
+    """
+    The page's margins from where its lines of text start and end.
+
+    A bar or a logo may run wider than the text; the text column is the
+    page's measure, so Word wraps each line where the page did.
+    """
+    lefts, rights = [], []
+    width = float(page.rect.width)
+    for block in page.get_text("dict").get("blocks", []):
+        for line in block.get("lines", []):
+            x0, _y0, x1, _y1 = line["bbox"]
+            if "".join(span.get("text", "") for span in line.get("spans", [])).strip():
+                lefts.append(float(x0))
+                rights.append(width - float(x1))
+    if len(lefts) < 5:
+        return None
+    left = max(28.0, min(lefts) - 2.0)
+    right = max(28.0, min(rights) - 2.0)
+    if width - left - right < 280:
+        return None
+    return (left, 42.0, right, 36.0)
+
+
+# A rebuilt scan is a printed office page (a letter, a report); its sans
+# face is written as the Office default rather than the document's family.
+_REBUILT_FONT = "Calibri"
 
 
 def _with_picture_tables(page, blocks: list) -> list:
@@ -7237,6 +7360,8 @@ def _remember_page(record: WordPage) -> dict:
         "cover": record.cover,
         "kind": record.kind,
         "faithful": getattr(record, "faithful", None),
+        "font": getattr(record, "font", ""),
+        "insets": getattr(record, "insets", None),
     }
 
 
@@ -7622,6 +7747,21 @@ def _set_default_font(word, family: str) -> None:
             fonts.set(qn(slot), family)
 
 
+def _in_page_fonts(pages):
+    """Each page, written in its own family while it is the current one."""
+    for record in pages:
+        family = str(getattr(record, "font", "") or "")
+        # Only in place of the default family: a font the user picked wins.
+        if (_FONT.get() or "").strip() not in {"", "Times New Roman"}:
+            family = ""
+        token = _FONT.set(family) if family else None
+        try:
+            yield record
+        finally:
+            if token is not None:
+                _FONT.reset(token)
+
+
 def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
     from core.html_layout import MERGE_PARAGRAPHS
 
@@ -7662,7 +7802,7 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
             section_bidi = True
         started = False
         signature = None
-        for record in build.pages:
+        for record in _in_page_fonts(build.pages):
             payload = getattr(record, "faithful", None)
             if payload is not None:
                 from core import faithful
@@ -7713,13 +7853,18 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
             cover = bool(record.cover or _is_cover_sheet(record.blocks))
             header_on = bool(options.lock_header and record.show_header and not cover)
             footer_on = bool(options.lock_footer and record.show_footer and not cover)
-            sign = (round(frame_w, 1), round(frame_h, 1), cover, header_on, footer_on)
+            own_insets = getattr(record, "insets", None)
+            sign = (round(frame_w, 1), round(frame_h, 1), cover, header_on, footer_on, own_insets)
             if not started or sign != signature:
+                chrome = build.chrome
+                if own_insets:
+                    chrome = copy.copy(build.chrome)
+                    chrome.insets = tuple(own_insets)
                 _start_section(
                     word,
                     None,
                     not started,
-                    build.chrome,
+                    chrome,
                     cover,
                     record.number - 1,
                     show_header=header_on,
@@ -7803,6 +7948,8 @@ def rescan_word_page(
             record.width = fresh.width
             record.height = fresh.height
             record.faithful = fresh.faithful
+            record.font = getattr(fresh, "font", "")
+            record.insets = getattr(fresh, "insets", None)
         elif mode == "full":
             fresh = _capture_page(
                 page, plumber_page, background, furniture, schema, page_number, notes, build.options
@@ -7813,6 +7960,7 @@ def rescan_word_page(
             record.cover = fresh.cover
             record.width = fresh.width
             record.height = fresh.height
+            record.font = getattr(fresh, "font", "")
             if fresh.cover:
                 record.show_header = False
                 record.show_footer = False
@@ -7846,6 +7994,7 @@ def rescan_word_page(
             record.undo = _remember_page(record)
             record.blocks = fresh.blocks
             record.kind = fresh.kind
+            record.font = getattr(fresh, "font", "")
             record.cover = False
         else:
             raise ConversionError(f"Unknown page mode: {mode}")
@@ -7866,6 +8015,8 @@ def undo_word_page(build: WordBuild, page_number: int) -> WordPage:
     record.cover = saved["cover"]
     record.kind = saved["kind"]
     record.faithful = saved.get("faithful")
+    record.font = saved.get("font", "")
+    record.insets = saved.get("insets")
     record.undo = None
     return record
 

@@ -1565,7 +1565,16 @@ def looks_like_form(page: fitz.Page) -> bool:
     across = max(30, pixmap.width // 8)
     lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (across, 1)))
     count, _labels, stats, _centres = cv2.connectedComponentsWithStats(lines)
-    long_lines = sum(1 for k in range(1, count) if stats[k, cv2.CC_STAT_WIDTH] >= across)
+
+    def on_a_bar(k: int) -> bool:
+        # The edge of a coloured bar, or a word on one, is no field line: a
+        # form's line has paper above and below it.
+        x, y, w, h = (int(v) for v in stats[k, :4])
+        above = gray[max(0, y - 5): max(0, y - 1), x: x + w]
+        below = gray[y + h + 1: y + h + 5, x: x + w]
+        return any(band.size and float(np.median(band)) < 110 for band in (above, below))
+
+    long_lines = sum(1 for k in range(1, count) if stats[k, cv2.CC_STAT_WIDTH] >= across and not on_a_bar(k))
     down = max(30, pixmap.height // 30)
     upright = cv2.morphologyEx(ink, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, down)))
     count_v, _l, stats_v, _c = cv2.connectedComponentsWithStats(upright)

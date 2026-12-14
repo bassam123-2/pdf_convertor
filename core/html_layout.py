@@ -353,12 +353,23 @@ def _flow_together(previous, block) -> bool:
         return False
     if bool(getattr(previous, "bold", False)) != bool(getattr(block, "bold", False)):
         return False
-    if _starts_list_item(getattr(block, "text", "") or ""):
-        return False
     left = _box(previous)
     right = _box(block)
+    if _starts_list_item(getattr(block, "text", "") or ""):
+        # "2." that only wrapped to the start of a line ("... under item /
+        # 2. This is part") sits where the item's text runs, not where its
+        # number hangs: it goes on with the item.
+        hanging = float(getattr(previous, "hanging", 0.0) or 0.0)
+        if not (hanging and abs(right[0] - (left[0] + hanging)) <= 3.0):
+            return False
     if abs(left[2] - right[2]) > 24 and abs(left[0] - right[0]) > 24:
         return False
+    if _starts_list_item(getattr(previous, "text", "") or ""):
+        # A list item's lines hang under its text; a line that starts out
+        # past the item's own number is the next paragraph.
+        rtl = any("\u0600" <= char <= "\u06FF" for char in (getattr(block, "text", "") or ""))
+        if (not rtl and right[0] < left[0] - 3.0) or (rtl and right[2] > left[2] + 3.0):
+            return False
     gap = right[1] - left[3]
     size = max(float(getattr(previous, "size", 12)), 8.0)
     return -1.0 <= gap <= max(size * 0.85, 7.0)
@@ -396,6 +407,20 @@ def merge_paragraphs(blocks: list) -> list:
             continue
         if merged and _kind(merged[-1]) == "text" and _flow_together(merged[-1], block):
             previous = merged[-1]
+            if getattr(previous, "runs", None) or getattr(block, "runs", None):
+                # Pieces of one weight and colour, kept across the join.
+                def pieces(item):
+                    return list(getattr(item, "runs", None) or [(item.text or "", bool(getattr(item, "bold", False)), "")])
+
+                joined = pieces(previous)
+                joined[-1] = (joined[-1][0].rstrip() + " ", joined[-1][1], joined[-1][2])
+                previous.runs = joined + pieces(block)
+            if _starts_list_item(previous.text or "") and not getattr(previous, "hanging", 0.0):
+                # The item's second line shows where its text starts: the
+                # number hangs out to the left of it.
+                lead = _box(block)[0] - _box(previous)[0]
+                if 4.0 <= lead <= 40.0 and not any("\u0600" <= c <= "\u06FF" for c in previous.text or ""):
+                    previous.hanging = lead
             previous.text = f"{previous.text} {block.text}".strip()
             box = _box(previous)
             other = _box(block)

@@ -129,7 +129,10 @@ def table_is_usable(table: RebuiltTable) -> bool:
     if table.kind == "vector":
         # Real data tables have short header-like cells; prose frames do not.
         long_cells = sum(1 for row in rows for cell in row if len((cell or "").strip()) > 80)
-        if long_cells >= max(3, len(rows) // 2) and cols <= 3:
+        # A label column ("TO:", "CC:", "SUBJECT:") beside long values is a
+        # form's table, not a prose frame.
+        labels = len(rows) >= 3 and all(0 < len((row[0] or "").strip()) <= 25 for row in rows)
+        if long_cells >= max(3, len(rows) // 2) and cols <= 3 and not labels:
             return False
         return True
     filled = [(ri, ci, text) for ri, row in enumerate(rows) for ci, text in enumerate(row) if (text or "").strip()]
@@ -184,6 +187,11 @@ def _is_prose_column_frame(page: fitz.Page, table) -> bool:
     if multiline >= max(1, len([c for c in cells if c]) - 0) and cols <= 3 and rows <= 4:
         return True
     if multiline >= 2 and area >= page_area * 0.4:
+        # A grid of four or more columns with several rows, most of whose
+        # cells are short, is a data table even when some cells run long.
+        filled = len([c for c in cells if c])
+        if cols >= 4 and rows >= 4 and multiline * 2 < filled:
+            return False
         return True
     return False
 
@@ -1503,8 +1511,10 @@ def _snap_to_rules(page: fitz.Page, bbox: tuple, widths: list[float], heights: l
         return bbox, widths, heights
     new_x0, new_x1 = edges[0], edges[-1]
     ys = [y for y, left, right in horizontals if min(right, new_x1) - max(left, new_x0) >= (new_x1 - new_x0) * 0.6]
-    new_y0 = min([y for y in ys if y <= y0 + 3.0] or [y0])
-    new_y1 = max([y for y in ys if y >= y1 - 3.0] or [y1])
+    # The nearest rule at each end: a rule further out (a heading's
+    # underline below the table) is not the table's edge.
+    new_y0 = max([y for y in ys if y <= y0 + 3.0] or [y0])
+    new_y1 = min([y for y in ys if y >= y1 - 3.0] or [y1])
     new_widths = [edges[i + 1] - edges[i] for i in range(len(widths))]
     rows_y: list[float] = []
     for y in sorted(y for y in ys if new_y0 - 1.0 <= y <= new_y1 + 1.0):
@@ -2136,25 +2146,42 @@ def _column_widths(bbox: tuple, cols: int) -> list[float]:
 
 
 def _sample_fills(page, bbox, rows, widths, heights) -> list[list[str]]:
+    """
+    Each cell's shading: the colour most of the cell is painted in.
+
+    A single pixel can land on a letter and turn a white cell black; the
+    cell's commonest colour (its paper, not its ink) is its fill.
+    """
+    import numpy as np
+
     fills = [["" for _ in row] for row in rows]
-    # Cheap sample: top-left of each cell via a low-res pixmap.
+    zoom = 1.2
     try:
-        pix = page.get_pixmap(matrix=fitz.Matrix(1.2, 1.2), clip=fitz.Rect(*bbox), alpha=False)
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=fitz.Rect(*bbox), alpha=False)
+        picture = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
     except Exception:
         return fills
-    zoom = 1.2
     x_cursor = 0.0
     for ci, w in enumerate(widths):
         y_cursor = 0.0
         for ri, h in enumerate(heights):
-            px = int((x_cursor + w * 0.1) * zoom)
-            py = int((y_cursor + h * 0.35) * zoom)
-            try:
-                r, g, b = pix.pixel(min(px, pix.width - 1), min(py, pix.height - 1))[:3]
-            except Exception:
-                r = g = b = 255
-            if r * 0.3 + g * 0.59 + b * 0.11 < 150:
-                fills[ri][ci] = f"{r:02X}{g:02X}{b:02X}"
+            if ri >= len(fills) or ci >= len(fills[ri]):
+                y_cursor += h
+                continue
+            # Inside the cell, clear of its border lines.
+            x0, x1 = int((x_cursor + 2) * zoom), int((x_cursor + w - 2) * zoom)
+            y0, y1 = int((y_cursor + 2) * zoom), int((y_cursor + h - 2) * zoom)
+            cell = picture[max(0, y0): max(0, y1), max(0, x0): max(0, x1)]
+            if cell.size:
+                quantised = (cell.reshape(-1, 3) // 8).astype(np.int32)
+                keys = quantised[:, 0] * 1024 + quantised[:, 1] * 32 + quantised[:, 2]
+                values, counts = np.unique(keys, return_counts=True)
+                top = values[int(np.argmax(counts))]
+                share = counts.max() / max(1, keys.size)
+                chosen = cell.reshape(-1, 3)[keys == top].mean(axis=0)
+                r, g, b = (int(round(v)) for v in chosen)
+                if share >= 0.35 and r * 0.3 + g * 0.59 + b * 0.11 < 150:
+                    fills[ri][ci] = f"{r:02X}{g:02X}{b:02X}"
             y_cursor += h
         x_cursor += w
     return fills
