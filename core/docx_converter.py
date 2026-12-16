@@ -68,6 +68,13 @@ _LATIN_FONT = "Arial"
 # One family for every run of the Word file, Arabic and Latin alike. Empty
 # keeps the PDF's own families. Set for the length of one write.
 _FONT = contextvars.ContextVar("pdf_tool_font", default="")
+# The font option that keeps each PDF font when this computer has it and
+# writes Times New Roman for the rest.
+AUTO_FONT = "auto"
+_FALLBACK_FONT = "Times New Roman"
+_AUTO = contextvars.ContextVar("pdf_tool_auto_font", default=False)
+# The PDF family of the block being written, for the automatic choice.
+SOURCE_FONT = contextvars.ContextVar("pdf_tool_source_font", default="")
 
 
 def output_fonts() -> tuple[str, str]:
@@ -75,7 +82,50 @@ def output_fonts() -> tuple[str, str]:
     chosen = (_FONT.get() or "").strip()
     if chosen:
         return chosen, chosen
+    if _AUTO.get():
+        source = (SOURCE_FONT.get() or "").strip()
+        if not source:
+            return _FALLBACK_FONT, _FALLBACK_FONT
+        return written_family(source), written_family(source, "\u0628")
     return _LATIN_FONT, _ARABIC_FONT
+
+
+def auto_fonts() -> bool:
+    """True while a file is written with the PDF's own fonts where installed."""
+    return bool(_AUTO.get()) and not (_FONT.get() or "").strip()
+
+
+def written_family(source: str, text: str = "") -> str:
+    """
+    The family a run set in the PDF font `source` is written in.
+
+    A family picked for the whole file wins. With the automatic choice the
+    PDF's own family is kept when this computer has it (and, for Arabic
+    text, when it draws Arabic); otherwise Times New Roman. Without either,
+    the PDF's family name is kept as it is.
+    """
+    fixed = (_FONT.get() or "").strip()
+    if fixed:
+        return fixed
+    if not _AUTO.get():
+        return source or ""
+    if source:
+        try:
+            from core import font_catalog
+
+            name = font_catalog.installed_name(source)
+            if not name:
+                # A PostScript name (SakkalMajalla-Bold) names its family too.
+                choice = font_catalog.choose_font(source)
+                name = choice.family if choice.exact else ""
+            if name:
+                face = font_catalog.find_face(name)
+                arabic = bool(re.search(r"[\u0600-\u06FF\uFB50-\uFEFF]", text or ""))
+                if not arabic or (face is not None and font_catalog.covers(face, "\u0628")):
+                    return name
+        except Exception:
+            pass
+    return _FALLBACK_FONT
 
 # One PDF page is written as one Word section. These match the margins in
 # _start_section, in points, so a height estimate uses the same frame Word will.
@@ -128,10 +178,12 @@ class WordOptions:
     cancel: object | None = None
     # Parallel page readers (1 = sequential). Each worker opens its own PDF.
     workers: int = 1
-    # The family every run is written in (Arabic and Latin). Times New Roman
-    # ships with Windows and Office and has full Arabic, so the file looks the
-    # same on every machine. "" keeps each PDF font's own family.
-    font: str = "Times New Roman"
+    # The family every run is written in (Arabic and Latin). "auto" keeps
+    # each PDF font when this computer has it (Sakkal Majalla, Arial ... ship
+    # with Windows) and writes Times New Roman, which has full Arabic, for the
+    # rest. A family name writes the whole file in it. "" keeps each PDF
+    # font's own family name.
+    font: str = AUTO_FONT
     # Editable mode only. True writes ordinary flowing paragraphs (columns as
     # borderless table cells); False pins every paragraph in a floating frame
     # at its PDF position, as earlier versions did.
@@ -8071,10 +8123,14 @@ def write_word_build(build: WordBuild, docx_path: str | Path) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     word = Document()
     options = build.options
-    font_token = _FONT.set(str(getattr(options, "font", "") or ""))
+    chosen = str(getattr(options, "font", "") or "").strip()
+    auto = chosen.lower() == AUTO_FONT
+    font_token = _FONT.set("" if auto else chosen)
+    auto_token = _AUTO.set(auto)
     try:
         return _write_word_build(build, output, word, options)
     finally:
+        _AUTO.reset(auto_token)
         _FONT.reset(font_token)
 
 
@@ -8119,7 +8175,7 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
     from core.html_layout import MERGE_PARAGRAPHS
 
     try:
-        _set_default_font(word, (_FONT.get() or "").strip())
+        _set_default_font(word, (_FONT.get() or "").strip() or (_FALLBACK_FONT if _AUTO.get() else ""))
     except Exception:
         pass
 

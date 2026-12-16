@@ -3631,10 +3631,13 @@ def _render_home() -> None:
                 lock_footer = st.checkbox(_t("تثبيت الفوتر", "Fixed footer"), value=True, key=_wkey("word_lock_footer"))
                 font_choice = st.selectbox(
                     _t("الخط", "Font"),
-                    options=("Times New Roman", "Arial", "Calibri", "Simplified Arabic", ""),
-                    format_func=lambda item: item or _t("نفس خطوط الـ PDF", "The PDF's own fonts"),
+                    options=("auto", "Times New Roman", "Arial", "Calibri", "Simplified Arabic"),
+                    format_func=lambda item: _t("خط الـ PDF الأصلي (تلقائي)", "The PDF's own font (auto)") if item == "auto" else item,
                     key=_wkey("word_font"),
-                    help=_t("خط واحد لكل الملف، عربي وإنجليزي.", "One font for the whole file, Arabic and English."),
+                    help=_t(
+                        "تلقائي: خط الـ PDF نفسه إذا كان موجوداً على هذا الجهاز، وإلا Times New Roman. أو خط واحد لكل الملف.",
+                        "Auto: the PDF's own font when this computer has it, otherwise Times New Roman. Or one font for the whole file.",
+                    ),
                 )
             if target == "excel":
                 strict = st.checkbox(

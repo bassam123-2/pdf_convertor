@@ -1866,8 +1866,11 @@ def _resolve(chunk: Chunk) -> tuple:
     """Latin family, complex-script family, bold, italic, and the two faces."""
     from core.docx_converter import _FONT
 
+    from core.docx_converter import _FALLBACK_FONT, auto_fonts
+
     fixed = (_FONT.get() or "").strip()
-    key = (chunk.font, chunk.flags, chunk.bold, chunk.italic, fixed)
+    auto = auto_fonts()
+    key = (chunk.font, chunk.flags, chunk.bold, chunk.italic, fixed, auto)
     if key in _RESOLVED:
         return _RESOLVED[key]
     flags = chunk.flags | (16 if chunk.bold else 0) | (2 if chunk.italic else 0)
@@ -1883,12 +1886,16 @@ def _resolve(chunk: Chunk) -> tuple:
             _RESOLVED[key] = (fixed, fixed, bold, italic, face, face)
             return _RESOLVED[key]
     choice = font_catalog.choose_font(chunk.font, flags)
-    latin_face = font_catalog.find_face(choice.family, choice.bold, choice.italic)
-    complex_family = choice.family
+    latin_family = choice.family
+    if auto and not choice.exact:
+        # Not on this computer: Times New Roman, not a look-alike.
+        latin_family = _FALLBACK_FONT
+    latin_face = font_catalog.find_face(latin_family, choice.bold, choice.italic)
+    complex_family = latin_family
     if not (choice.exact and latin_face is not None and font_catalog.covers(latin_face, "\u0628")):
-        complex_family = _arabic_family()
+        complex_family = _FALLBACK_FONT if auto else _arabic_family()
     complex_face = font_catalog.find_face(complex_family, choice.bold, choice.italic)
-    _RESOLVED[key] = (choice.family, complex_family, choice.bold, choice.italic, latin_face, complex_face)
+    _RESOLVED[key] = (latin_family, complex_family, choice.bold, choice.italic, latin_face, complex_face)
     return _RESOLVED[key]
 
 
@@ -2593,6 +2600,17 @@ def _order_tbl_pr(props) -> None:
 
 
 def _write_floating_table(document, table, scale: float, off_x: float, off_y: float, counts: dict) -> None:
+    """A table's cells are written in the PDF font of its text where that is installed."""
+    from core.docx_converter import SOURCE_FONT
+
+    token = SOURCE_FONT.set(str(getattr(table, "text_font", "") or ""))
+    try:
+        _write_floating_table_cells(document, table, scale, off_x, off_y, counts)
+    finally:
+        SOURCE_FONT.reset(token)
+
+
+def _write_floating_table_cells(document, table, scale: float, off_x: float, off_y: float, counts: dict) -> None:
     """
     Native w:tbl anchored to the page at the PDF table position (faithful mode).
     """

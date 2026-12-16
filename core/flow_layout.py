@@ -199,8 +199,13 @@ def write_paragraph(host, block, conv) -> None:
     size *= _width_factor(text, getattr(block, "font", "") or "")
     from core.docx_converter import _FONT
 
+    from core.docx_converter import auto_fonts, written_family
+
     # A fixed family for the whole file wins over the PDF's own family.
-    family = "" if _FONT.get() else (getattr(block, "font", "") or "")
+    if auto_fonts():
+        family = written_family(getattr(block, "font", "") or "", text)
+    else:
+        family = "" if _FONT.get() else (getattr(block, "font", "") or "")
     styled = list(getattr(block, "runs", None) or [])
     if styled and english:
         # A bold lead-in or a coloured word keeps its own style.
@@ -294,19 +299,24 @@ def _write_blocks(host, blocks: list, width_pt: float, height_pt: float, documen
             spacer.paragraph_format.space_after = _Pt(0)
             spacer.paragraph_format.line_spacing = _Pt(1)
         previous_kind = kind
-        if kind == "table":
-            conv._add_table(host, block, int(width_pt * 12700), height_pt)
-            counts["tables"] = counts.get("tables", 0) + 1
-        elif kind == "image":
-            if getattr(block, "data", None) and write_image(host, block, width_pt, height_pt):
-                counts["images"] = counts.get("images", 0) + 1
-        elif block.role == "toc" and block.toc_page:
-            conv._add_text(host, block, width_pt)
-            counts["paragraphs"] = counts.get("paragraphs", 0) + 1
-        else:
-            write_paragraph(host, block, conv)
-            key = "headings" if block.kind == "heading" else "paragraphs"
-            counts[key] = counts.get(key, 0) + 1
+        source = str(getattr(block, "font", "") or getattr(block, "text_font", "") or "")
+        token = conv.SOURCE_FONT.set(source)
+        try:
+            if kind == "table":
+                conv._add_table(host, block, int(width_pt * 12700), height_pt)
+                counts["tables"] = counts.get("tables", 0) + 1
+            elif kind == "image":
+                if getattr(block, "data", None) and write_image(host, block, width_pt, height_pt):
+                    counts["images"] = counts.get("images", 0) + 1
+            elif block.role == "toc" and block.toc_page:
+                conv._add_text(host, block, width_pt)
+                counts["paragraphs"] = counts.get("paragraphs", 0) + 1
+            else:
+                write_paragraph(host, block, conv)
+                key = "headings" if block.kind == "heading" else "paragraphs"
+                counts[key] = counts.get(key, 0) + 1
+        finally:
+            conv.SOURCE_FONT.reset(token)
 
 
 def write_image(host, block, width_pt: float, height_pt: float) -> bool:
@@ -557,7 +567,11 @@ def blocks_from_faithful(page, payload) -> list:
         fonts: dict[str, int] = {}
         for chunk in chunks:
             if chunk.font:
-                fonts[chunk.font] = fonts.get(chunk.font, 0) + len(chunk.text)
+                # Letters only: a contents line's dots may be set in another
+                # font (Garamond) and outnumber the title's letters.
+                letters = sum(1 for char in chunk.text if char.isalnum())
+                fonts[chunk.font] = fonts.get(chunk.font, 0) + letters
+        fonts = {name: count for name, count in fonts.items() if count}
         if fonts:
             from core.font_catalog import _spaced
 
@@ -1003,9 +1017,11 @@ def _width_factor(text: str, source_family: str) -> float:
     Majalla replaced by a wider one would otherwise push every page onto
     two. Never below 70%, never larger than the PDF.
     """
-    from core.docx_converter import _FONT
+    from core.docx_converter import _FONT, auto_fonts, written_family
 
     target = (_FONT.get() or "").strip()
+    if not target and auto_fonts():
+        target = written_family(source_family or "", text)
     if not target or not source_family or _key(target) == _key(source_family) or len(text) < 4:
         return 1.0
     out = _advances(target)
