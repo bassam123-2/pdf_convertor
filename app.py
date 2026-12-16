@@ -268,6 +268,17 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
 .stApp [data-testid="stMarkdownContainer"] p.brand-lead { margin: 0 !important; color: var(--muted); font-size: 0.98rem; text-align: center !important; }
 .brand-rule { width: 60px; height: 3px; margin: 0.85rem auto 0; background: var(--red); border-radius: 2px; }
 
+/* Language switch in the top corner. */
+.st-key-lang { position: fixed; top: 14px; left: 24px; z-index: 1000001; width: auto !important; }
+.st-key-lang button {
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.7);
+  min-height: 2.1rem;
+  padding: 0.2rem 1rem;
+}
+.st-key-lang button p { font-size: 0.85rem; color: var(--muted); }
+
 /* The working column. */
 .st-key-home, .st-key-status { max-width: 760px; margin: 0 auto; }
 .excel-hint { margin: 0 !important; color: var(--muted); font-size: 0.92rem; }
@@ -427,9 +438,20 @@ _DESKTOP_CSS = """
 """
 
 
+def _en() -> bool:
+    """The page is shown in English (the language switch at the top)."""
+    return st.session_state.get("ui_lang") == "en"
+
+
+def _t(arabic: str, english: str) -> str:
+    return english if _en() else arabic
+
+
 def _arabic_error(exc: BaseException) -> str:
     text = str(exc).strip()
     lowered = text.lower()
+    if _en():
+        return f"Could not finish the conversion. {text}" if text else "Could not finish the conversion."
     for needle, message in _ERROR_RULES:
         if needle in lowered:
             return message
@@ -447,10 +469,10 @@ def _safe_stem(filename: str) -> str:
 
 def _size_label(num: int) -> str:
     if num < 1024:
-        return f"{num} بايت"
+        return f"{num} " + _t("بايت", "B")
     if num < 1024 * 1024:
-        return f"{num / 1024:.0f} ك.ب"
-    return f"{num / (1024 * 1024):.1f} م.ب"
+        return f"{num / 1024:.0f} " + _t("ك.ب", "KB")
+    return f"{num / (1024 * 1024):.1f} " + _t("م.ب", "MB")
 
 
 def _require_pdf(data: bytes) -> None:
@@ -556,16 +578,16 @@ def _clip(text: str, limit: int = 320) -> str:
 
 
 def _fail(status, exc: BaseException, unexpected: bool = False) -> None:
-    status.update(label="تعذّر التحويل", state="error", expanded=True)
+    status.update(label=_t("تعذّر التحويل", "Conversion failed"), state="error", expanded=True)
     if unexpected:
-        st.error("حدث خطأ غير متوقع أثناء التحويل.")
+        st.error(_t("حدث خطأ غير متوقع أثناء التحويل.", "Something unexpected went wrong during the conversion."))
         st.exception(exc)
         return
     st.error(_arabic_error(exc))
 
 
 def _run_word(uploaded, password: str, options: WordOptions) -> None:
-    with st.status("جارٍ استخراج النص والفقرات...", expanded=False) as status:
+    with st.status(_t("جارٍ استخراج النص والفقرات...", "Reading the text and paragraphs..."), expanded=False) as status:
         try:
             payload, counts, build = _convert_word(uploaded.getvalue(), uploaded.name, password, options)
         except (WordError, ValueError) as exc:
@@ -574,7 +596,7 @@ def _run_word(uploaded, password: str, options: WordOptions) -> None:
         except Exception as exc:
             _fail(status, exc, unexpected=True)
             return
-        status.update(label="اكتمل استخراج النص", state="complete")
+        status.update(label=_t("اكتمل استخراج النص", "Text read"), state="complete")
     st.session_state[_WORD_RESULT] = {
         "bytes": payload,
         "name": f"{_safe_stem(uploaded.name)}.docx",
@@ -584,7 +606,7 @@ def _run_word(uploaded, password: str, options: WordOptions) -> None:
         "password": password or "",
         "revision": 0,
     }
-    st.toast("تم إنشاء ملف وورد")
+    st.toast(_t("تم إنشاء ملف وورد", "Word file ready"))
 
 
 def _word_render_pdf(docx_bytes: bytes) -> tuple[bytes | None, str]:
@@ -610,7 +632,7 @@ def _word_render_pdf(docx_bytes: bytes) -> tuple[bytes | None, str]:
             renderer = render_docx(source, target)
             data = target.read_bytes()
         except (RenderError, OSError) as exc:
-            st.caption(f"تعذّر تجهيز المعاينة: {exc}")
+            st.caption(_t("تعذّر تجهيز المعاينة: ", "Could not prepare the preview: ") + str(exc))
             return None, ""
     st.session_state["_word_preview_pdf"] = {"key": key, "pdf": data, "renderer": renderer}
     return data, renderer
@@ -641,11 +663,11 @@ def _word_visual_preview(result: dict) -> None:
     pdf_bytes = result.get("pdf")
     if not docx_bytes:
         return
-    st.markdown('<div class="section-label">معاينة قبل التنزيل</div>', unsafe_allow_html=True)
-    with st.spinner("جارٍ تجهيز المعاينة…"):
+    st.markdown(f'<div class="section-label">{_t("معاينة قبل التنزيل", "Preview before download")}</div>', unsafe_allow_html=True)
+    with st.spinner(_t("جارٍ تجهيز المعاينة…", "Preparing the preview…")):
         printed, renderer = _word_render_pdf(docx_bytes)
     if not printed:
-        st.caption("المعاينة تحتاج Microsoft Word أو LibreOffice على هذا الجهاز.")
+        st.caption(_t("المعاينة تحتاج Microsoft Word أو LibreOffice على هذا الجهاز.", "The preview needs Microsoft Word or LibreOffice on this computer."))
         return
     word_pages = _page_count(printed)
     pdf_pages = _page_count(pdf_bytes) if pdf_bytes else 0
@@ -657,10 +679,10 @@ def _word_visual_preview(result: dict) -> None:
     current = min(max(current, 1), word_pages)
     back, label, forward = st.columns([1, 3, 1])
     with back:
-        if st.button("السابقة", key=f"{key}_back", width="stretch", disabled=current <= 1):
+        if st.button(_t("السابقة", "Previous"), key=f"{key}_back", width="stretch", disabled=current <= 1):
             current -= 1
     with forward:
-        if st.button("التالية", key=f"{key}_next", width="stretch", disabled=current >= word_pages):
+        if st.button(_t("التالية", "Next"), key=f"{key}_next", width="stretch", disabled=current >= word_pages):
             current += 1
     with label:
         current = st.select_slider(
@@ -669,18 +691,20 @@ def _word_visual_preview(result: dict) -> None:
             value=current,
             key=f"{key}_slider_{current}",
             label_visibility="collapsed",
-            format_func=lambda number: f"صفحة {number} من {word_pages}",
+            format_func=lambda number: _t(f"صفحة {number} من {word_pages}", f"Page {number} of {word_pages}"),
         )
     st.session_state[key] = current
     view = st.segmented_control(
         "طريقة العرض",
         options=["side", "word"],
-        format_func=lambda item: "بجانب الأصل" if item == "side" else "الوورد بحجم كبير",
+        format_func=lambda item: _t("بجانب الأصل", "Side by side") if item == "side" else _t("الوورد بحجم كبير", "Word, large"),
         default="side",
         key=f"{key}_view",
         label_visibility="collapsed",
     )
-    word_caption = "ملف الوورد" + (" (كما يعرضه Word)" if renderer == "word" else " (عرض LibreOffice)")
+    word_caption = _t("ملف الوورد", "Word file") + (
+        _t(" (كما يعرضه Word)", " (as Word shows it)") if renderer == "word" else _t(" (عرض LibreOffice)", " (LibreOffice view)")
+    )
     if view == "word":
         st.caption(word_caption)
         image = _page_png(printed, current, 1400)
@@ -694,15 +718,15 @@ def _word_visual_preview(result: dict) -> None:
             if image:
                 st.image(image, width="stretch")
         with left:
-            st.caption("الأصل PDF")
+            st.caption(_t("الأصل PDF", "Original PDF"))
             if pdf_bytes and current <= pdf_pages:
                 image = _page_png(pdf_bytes, current)
                 if image:
                     st.image(image, width="stretch")
             elif pdf_bytes:
-                st.caption("ملف الوورد أطول من الـ PDF بصفحة أو أكثر.")
+                st.caption(_t("ملف الوورد أطول من الـ PDF بصفحة أو أكثر.", "The Word file is longer than the PDF."))
     if pdf_pages and word_pages != pdf_pages:
-        st.caption(f"الـ PDF {pdf_pages} صفحة، والوورد {word_pages} صفحة.")
+        st.caption(_t(f"الـ PDF {pdf_pages} صفحة، والوورد {word_pages} صفحة.", f"The PDF has {pdf_pages} pages, the Word file {word_pages}."))
 
 
 def _show_word_result() -> None:
@@ -711,31 +735,27 @@ def _show_word_result() -> None:
         return
     counts = result["counts"]
     skipped = list(counts.get("skipped") or [])
-    st.success("المستند جاهز للتنزيل.", title="تم إنشاء ملف وورد")
-    pages, paragraphs, headings, tables = st.columns(4)
-    pages.metric("الصفحات", counts.get("pages", 0))
-    paragraphs.metric("الفقرات", counts.get("paragraphs", 0))
-    headings.metric("العناوين", counts.get("headings", 0))
-    tables.metric("الجداول", counts.get("tables", 0))
+    st.success(_t("المستند جاهز للتنزيل.", "The document is ready to download."), title=_t("تم إنشاء ملف وورد", "Word file created"))
     if skipped:
-        st.warning("بقيت بعض الصفحات خارج المستند:\n\n" + "\n".join(f"• {item}" for item in skipped))
+        st.warning(_t("بقيت بعض الصفحات خارج المستند:", "Some pages were left out of the document:") + "\n\n" + "\n".join(f"• {item}" for item in skipped))
     retries = list(counts.get("retries") or [])
     if retries:
         # The reader's own notes (which reader took each page, tables found):
         # useful when a page looks wrong, noise otherwise.
-        with st.expander("تفاصيل تقنية عن القراءة", expanded=False):
+        with st.expander(_t("تفاصيل تقنية عن القراءة", "Technical reading details"), expanded=False):
             st.caption("\n\n".join(f"• {item}" for item in retries))
     review = list(counts.get("review") or [])
     if review:
         # Pages whose words the converter could not all match with the PDF.
         lines = []
         for item in review:
-            item = item.replace("Page ", "صفحة ").replace(" of its words found", " من كلماتها وُجدت").replace("check:", "راجع:")
+            if not _en():
+                item = item.replace("Page ", "صفحة ").replace(" of its words found", " من كلماتها وُجدت").replace("check:", "راجع:")
             lines.append(f"• {item}")
-        st.warning("صفحات يُستحسن مراجعتها (قد تكون فيها كلمات غير دقيقة):\n\n" + "\n".join(lines))
+        st.warning(_t("صفحات يُستحسن مراجعتها (قد تكون فيها كلمات غير دقيقة):", "Pages worth checking (some words may be wrong):") + "\n\n" + "\n".join(lines))
     _word_visual_preview(result)
     st.download_button(
-        "تنزيل ملف وورد",
+        _t("تنزيل ملف وورد", "Download Word file"),
         data=result["bytes"],
         file_name=result["name"],
         mime=_WORD_MIME,
@@ -759,11 +779,11 @@ def _convert_pptx(data: bytes, filename: str, password: str, mode: str, pages: s
 
 
 def _run_pptx(uploaded, password: str, mode: str, pages: str) -> None:
-    with st.status("جارٍ إنشاء الشرائح...", expanded=False) as status:
+    with st.status(_t("جارٍ إنشاء الشرائح...", "Building the slides..."), expanded=False) as status:
         bar = st.progress(0.0)
 
         def progress(done: int, total: int) -> None:
-            bar.progress(min(1.0, done / max(total, 1)), text=f"صفحة {done} من {total}")
+            bar.progress(min(1.0, done / max(total, 1)), text=_t(f"صفحة {done} من {total}", f"Page {done} of {total}"))
 
         try:
             payload, result = _convert_pptx(uploaded.getvalue(), uploaded.name, password, mode, pages, progress)
@@ -773,7 +793,7 @@ def _run_pptx(uploaded, password: str, mode: str, pages: str) -> None:
         except Exception as exc:
             _fail(status, exc, unexpected=True)
             return
-        status.update(label="اكتملت الشرائح", state="complete")
+        status.update(label=_t("اكتملت الشرائح", "Slides ready"), state="complete")
     st.session_state[_PPTX_RESULT] = {
         "bytes": payload,
         "name": f"{_safe_stem(uploaded.name)}.pptx",
@@ -781,7 +801,7 @@ def _run_pptx(uploaded, password: str, mode: str, pages: str) -> None:
         "pdf": uploaded.getvalue(),
         "pages": pages,
     }
-    st.toast("تم إنشاء ملف باوربوينت")
+    st.toast(_t("تم إنشاء ملف باوربوينت", "PowerPoint file ready"))
 
 
 def _pptx_render_pdf(pptx_bytes: bytes) -> bytes | None:
@@ -811,11 +831,11 @@ def _pptx_visual_preview(record: dict) -> None:
     pdf_bytes = record.get("pdf")
     if not pptx_bytes:
         return
-    st.markdown('<div class="section-label">معاينة قبل التنزيل</div>', unsafe_allow_html=True)
-    with st.spinner("جارٍ تجهيز المعاينة…"):
+    st.markdown(f'<div class="section-label">{_t("معاينة قبل التنزيل", "Preview before download")}</div>', unsafe_allow_html=True)
+    with st.spinner(_t("جارٍ تجهيز المعاينة…", "Preparing the preview…")):
         printed = _pptx_render_pdf(pptx_bytes)
     if not printed:
-        st.caption("المعاينة تحتاج LibreOffice على هذا الجهاز. الملف نفسه جاهز للتنزيل.")
+        st.caption(_t("المعاينة تحتاج LibreOffice على هذا الجهاز. الملف نفسه جاهز للتنزيل.", "The preview needs LibreOffice on this computer. The file itself is ready."))
         return
     slides = _page_count(printed)
     if slides < 1:
@@ -838,17 +858,17 @@ def _pptx_visual_preview(record: dict) -> None:
             value=current,
             key=f"{key}_slider",
             label_visibility="collapsed",
-            format_func=lambda number: f"شريحة {number} من {slides}",
+            format_func=lambda number: _t(f"شريحة {number} من {slides}", f"Slide {number} of {slides}"),
         )
     st.session_state[key] = current
     left, right = st.columns(2)
     with right:
-        st.caption("الشريحة (عرض LibreOffice)")
+        st.caption(_t("الشريحة (عرض LibreOffice)", "Slide (LibreOffice view)"))
         image = _page_png(printed, current)
         if image:
             st.image(image, width="stretch")
     with left:
-        st.caption("الأصل PDF")
+        st.caption(_t("الأصل PDF", "Original PDF"))
         if pdf_bytes and current - 1 < len(chosen):
             image = _page_png(pdf_bytes, chosen[current - 1] + 1)
             if image:
@@ -860,27 +880,22 @@ def _show_pptx_result() -> None:
     if not record:
         return
     result = record["result"]
-    st.success("العرض جاهز للتنزيل.", title="تم إنشاء ملف باوربوينت")
-    slides, boxes, tables, pictures = st.columns(4)
-    slides.metric("الشرائح", result.slides)
-    boxes.metric("مربعات النص", result.text_boxes)
-    tables.metric("الجداول", result.tables)
-    pictures.metric("الصور", result.pictures)
+    st.success(_t("العرض جاهز للتنزيل.", "The presentation is ready to download."), title=_t("تم إنشاء ملف باوربوينت", "PowerPoint file created"))
     remarks = []
     if result.rebuilt:
-        remarks.append(f"{result.rebuilt} صفحة ممسوحة أُعيد بناؤها بتنسيقها.")
+        remarks.append(_t(f"{result.rebuilt} صفحة ممسوحة أُعيد بناؤها بتنسيقها.", f"{result.rebuilt} scanned pages rebuilt with their layout."))
     if result.scanned:
-        remarks.append(f"{result.scanned} صفحة ممسوحة قُرئت كلماتها من الصورة.")
+        remarks.append(_t(f"{result.scanned} صفحة ممسوحة قُرئت كلماتها من الصورة.", f"{result.scanned} scanned pages read from the image."))
     if result.picture_slides and record.get("result") and result.picture_slides < result.slides:
-        remarks.append(f"{result.picture_slides} صفحة بقيت صورة لأن نصها لا يمكن فصله عن الرسم.")
+        remarks.append(_t(f"{result.picture_slides} صفحة بقيت صورة لأن نصها لا يمكن فصله عن الرسم.", f"{result.picture_slides} pages stayed pictures: their text cannot be separated from the drawing."))
     if remarks:
         st.info("\n\n".join(remarks))
     if result.notes:
-        with st.expander("تفاصيل تقنية عن القراءة", expanded=False):
+        with st.expander(_t("تفاصيل تقنية عن القراءة", "Technical reading details"), expanded=False):
             st.caption("\n\n".join(f"• {item}" for item in result.notes[:80]))
     _pptx_visual_preview(record)
     st.download_button(
-        "تنزيل ملف باوربوينت",
+        _t("تنزيل ملف باوربوينت", "Download PowerPoint file"),
         data=record["bytes"],
         file_name=record["name"],
         mime=_PPTX_MIME,
@@ -893,8 +908,8 @@ def _show_pptx_result() -> None:
 
 
 def _run_excel(uploaded, password: str, strict: bool = True, direction: str = "auto") -> None:
-    with st.status("جارٍ قراءة الجداول...", expanded=True) as status:
-        bar = st.progress(0.0, text="بدء القراءة")
+    with st.status(_t("جارٍ قراءة الجداول...", "Reading the tables..."), expanded=True) as status:
+        bar = st.progress(0.0, text=_t("بدء القراءة", "Starting"))
 
         def report(message: str) -> None:
             match = re.search(r"Reading page (\d+) of (\d+)", message or "")
@@ -902,9 +917,9 @@ def _run_excel(uploaded, password: str, strict: bool = True, direction: str = "a
             if match:
                 done = int(match.group(1))
                 total = max(int(match.group(2)), 1)
-                text = f"قراءة الصفحة {done} من {total}"
+                text = _t(f"قراءة الصفحة {done} من {total}", f"Reading page {done} of {total}")
                 if eta:
-                    text += f" — المتبقي حوالي {eta.group(1)} ث"
+                    text += _t(f" — المتبقي حوالي {eta.group(1)} ث", f" — about {eta.group(1)} s left")
                 bar.progress(min(done / total, 1.0), text=text)
                 status.write(text)
             elif message:
@@ -920,7 +935,7 @@ def _run_excel(uploaded, password: str, strict: bool = True, direction: str = "a
         except Exception as exc:
             _fail(status, exc, unexpected=True)
             return
-        status.update(label="اكتمل استخراج الجداول", state="complete", expanded=False)
+        status.update(label=_t("اكتمل استخراج الجداول", "Tables read"), state="complete", expanded=False)
     state["name"] = f"{_safe_stem(uploaded.name)}.xlsx"
     state["summary"] = {
         "rows": len(state.get("rows") or []),
@@ -929,7 +944,7 @@ def _run_excel(uploaded, password: str, strict: bool = True, direction: str = "a
     if _restore_review_session(state):
         st.toast("تم استئناف جلسة المراجعة")
     st.session_state[_EXCEL_RESULT] = state
-    st.toast("تم إنشاء ملف إكسل")
+    st.toast(_t("تم إنشاء ملف إكسل", "Excel file ready"))
 
 
 _EXCEL_MODES = (
@@ -3065,7 +3080,7 @@ def _download_excel(result: dict) -> None:
 
     if _DOWNLOAD_TAKES_CALLABLE:
         st.download_button(
-            "تنزيل ملف إكسل",
+            _t("تنزيل ملف إكسل", "Download Excel file"),
             data=build,
             file_name=result.get("name") or "tables.xlsx",
             mime=_EXCEL_MIME,
@@ -3073,12 +3088,12 @@ def _download_excel(result: dict) -> None:
             width="stretch",
             key="excel_download",
         )
-        st.caption("الملف يُبنى عند الضغط على التنزيل، بكل التصحيحات حتى الآن.")
+        st.caption(_t("الملف يُبنى عند الضغط على التنزيل، بكل التصحيحات حتى الآن.", "The file is built when you download it, with every correction so far."))
         return
     # Older Streamlit: the file is prepared on request, then downloaded.
     if built.get("key") == snapshot_key and built.get("bytes"):
         st.download_button(
-            "تنزيل ملف إكسل",
+            _t("تنزيل ملف إكسل", "Download Excel file"),
             data=built["bytes"],
             file_name=result.get("name") or "tables.xlsx",
             mime=_EXCEL_MIME,
@@ -3166,7 +3181,7 @@ def _timing_rows(events: list[dict]) -> list[tuple[str, float]]:
 
 def _advanced_excel(result: dict, items: list[dict]) -> None:
     """Tools that are not part of the normal review."""
-    with st.expander("متقدم", expanded=False):
+    with st.expander(_t("متقدم", "Advanced"), expanded=False):
         developer = st.checkbox(
             "ملف المطوّر: أوراق المصدر والصفوف المستبعدة",
             value=bool(result.get("developer")),
@@ -3294,10 +3309,10 @@ def _show_excel_result() -> None:
         return
     result["strict"] = bool(st.session_state.get("excel_strict", result.get("strict", True)))
     if "rows" not in result:
-        st.success("الورقة تُفتح من اليمين داخل إكسل.", title="تم إنشاء ملف إكسل")
+        st.success(_t("الورقة تُفتح من اليمين داخل إكسل.", "The sheet is ready to download."), title=_t("تم إنشاء ملف إكسل", "Excel file created"))
         if result.get("bytes"):
             st.download_button(
-                "تنزيل ملف إكسل",
+                _t("تنزيل ملف إكسل", "Download Excel file"),
                 data=result["bytes"],
                 file_name=result["name"],
                 mime=_EXCEL_MIME,
@@ -3311,9 +3326,9 @@ def _show_excel_result() -> None:
 
 
 _FORMATS = {
-    "word": ("Word", "W", "#2B579A", "مستند قابل للتعديل"),
-    "excel": ("Excel", "X", "#217346", "جداول وأرقام"),
-    "pptx": ("PowerPoint", "P", "#C43E1C", "عرض تقديمي"),
+    "word": ("Word", "W", "#2B579A", ("مستند قابل للتعديل", "Editable document")),
+    "excel": ("Excel", "X", "#217346", ("جداول وأرقام", "Tables and figures")),
+    "pptx": ("PowerPoint", "P", "#C43E1C", ("عرض تقديمي", "Presentation")),
 }
 
 
@@ -3333,10 +3348,10 @@ def _header() -> None:
         f"""
         <section class="brand">
           {picture}
-          <div class="brand-name">محوّل المستندات</div>
-          <div class="brand-owner">مجموعة عبد اللطيف العيسى</div>
-          <h1>ملفاتك، <em>بالصيغة اللي بدك ياها</em></h1>
-          <p class="brand-lead">حوّل أي PDF عربي أو إنجليزي مع الحفاظ على التنسيق</p>
+          <div class="brand-name">{_t("محوّل المستندات", "Document Converter")}</div>
+          <div class="brand-owner">{_t("مجموعة عبد اللطيف العيسى", "Abdullatif Alissa Group")}</div>
+          <h1>{_t("ملفاتك، <em>بالصيغة اللي بدك ياها</em>", "Your files, <em>in the format you need</em>")}</h1>
+          <p class="brand-lead">{_t("حوّل أي PDF عربي أو إنجليزي مع الحفاظ على التنسيق", "Convert any Arabic or English PDF and keep its layout")}</p>
           <div class="brand-rule"></div>
         </section>
         """,
@@ -3348,29 +3363,71 @@ def _format_tiles_css(choices: list[str]) -> str:
     """Each format card gets its own letter, colour and one-line note."""
     rules = []
     for index, key in enumerate(choices, start=1):
-        _, letter, colour, note = _FORMATS[key]
+        _, letter, colour, notes = _FORMATS[key]
+        note = _t(*notes)
         item = f'.st-key-format [role="radiogroup"] > div:nth-child({index}) > [data-testid="stRadioOption"]'
         rules.append(f'{item}::before {{ content: "{letter}"; background: {colour}; }}')
         rules.append(f'{item}::after {{ content: "{note}"; }}')
     return "<style>" + "\n".join(rules) + "</style>"
 
 
+def _language_css() -> str:
+    """Words drawn by the stylesheet (drop zone), and the page direction."""
+    drop = _t("أفلت ملف PDF هنا", "Drop a PDF here")
+    pick = _t("اختيار ملف", "Choose file")
+    css = (
+        f'[data-testid="stFileUploaderDropzoneInstructions"] span::after {{ content: "{drop}"; }}'
+        f'[data-testid="stFileUploaderDropzone"] > span > button p::after {{ content: "{pick}"; }}'
+    )
+    if _en():
+        css += (
+            'html, body, .stApp, [data-testid="stAppViewContainer"] { direction: ltr; }'
+            ".st-key-lang { left: auto; right: 24px; }"
+        )
+    return "<style>" + css + "</style>"
+
+
+# Settings whose wording changes with the language: each language has its own
+# widget, and the choice is carried over when the language is switched.
+_TRANSLATED_WIDGETS = (
+    "ui_layout", "ui_direction", "ui_password", "ui_pages", "word_tables", "word_merge",
+    "word_preserve", "word_lock_header", "word_lock_footer", "word_font", "excel_strict", "excel_mode",
+)
+
+
+def _wkey(name: str) -> str:
+    return f"{name}__{'en' if _en() else 'ar'}"
+
+
+def _switch_language() -> None:
+    old = _wkey("")
+    st.session_state["ui_lang"] = "ar" if _en() else "en"
+    new = _wkey("")
+    for name in _TRANSLATED_WIDGETS:
+        if name + old in st.session_state:
+            st.session_state[name + new] = st.session_state[name + old]
+
+
+def _language_switch() -> None:
+    with st.container(key="lang"):
+        st.button("English" if not _en() else "العربية", key="ui_lang_switch", on_click=_switch_language)
+
+
 def _render_home() -> None:
     choices = ["word", "pptx"] if _excel_hidden() else ["word", "excel", "pptx"]
     with st.container(key="home"):
         uploaded = st.file_uploader(
-            "ملف PDF",
+            _t("ملف PDF", "PDF file"),
             type=["pdf"],
             key="main_pdf",
             label_visibility="collapsed",
-            help="يُقرأ الملف على هذا الجهاز، ويُحذف الملف المؤقت بعد التحويل.",
         )
         for slot in choices:
             _remember_upload(slot, uploaded)
         st.markdown(_format_tiles_css(choices), unsafe_allow_html=True)
         with st.container(key="format"):
             target = st.radio(
-                "حوّل إلى",
+                _t("حوّل إلى", "Convert to"),
                 options=choices,
                 format_func=lambda item: _FORMATS[item][0],
                 horizontal=True,
@@ -3381,18 +3438,18 @@ def _render_home() -> None:
             if target == "excel":
                 left, middle, button = st.columns([2.4, 1.5, 1.3], vertical_alignment="center")
                 with left:
-                    st.markdown('<p class="excel-hint">الجداول والفواتير إلى أوراق عمل</p>', unsafe_allow_html=True)
+                    st.markdown(f'<p class="excel-hint">{_t("الجداول والفواتير إلى أوراق عمل", "Tables and invoices to worksheets")}</p>', unsafe_allow_html=True)
                 layout = "editable"
             else:
                 left, middle, button = st.columns([2.4, 1.5, 1.3], vertical_alignment="center")
                 with left:
                     with st.container(key="mode"):
                         layout = st.radio(
-                            "الشكل",
+                            _t("الشكل", "Layout"),
                             options=("editable", "faithful"),
-                            format_func=lambda item: "قابل للتعديل" if item == "editable" else "مطابق للأصل",
+                            format_func=lambda item: _t("قابل للتعديل", "Editable") if item == "editable" else _t("مطابق للأصل", "Same as PDF"),
                             horizontal=True,
-                            key="ui_layout",
+                            key=_wkey("ui_layout"),
                             label_visibility="collapsed",
                         )
             with middle:
@@ -3400,73 +3457,76 @@ def _render_home() -> None:
                     direction = "auto"
                 else:
                     direction = st.selectbox(
-                        "الاتجاه",
+                        _t("الاتجاه", "Direction"),
                         options=("auto", "rtl", "ltr"),
                         format_func=lambda item: {
-                            "auto": "الاتجاه: تلقائي",
-                            "rtl": "الاتجاه: عربي",
-                            "ltr": "الاتجاه: إنجليزي",
+                            "auto": _t("الاتجاه: تلقائي", "Direction: auto"),
+                            "rtl": _t("الاتجاه: عربي", "Direction: Arabic"),
+                            "ltr": _t("الاتجاه: إنجليزي", "Direction: English"),
                         }[item],
-                        key="ui_direction",
+                        key=_wkey("ui_direction"),
                         label_visibility="collapsed",
                     )
             with button:
                 go = st.button(
-                    "تحويل ←",
+                    _t("تحويل ←", "Convert →"),
                     key="ui_convert",
                     type="primary",
                     width="stretch",
                     disabled=uploaded is None,
                 )
-        with st.expander("خيارات إضافية", expanded=False):
+        with st.expander(_t("خيارات إضافية", "More options"), expanded=False):
             password = st.text_input(
-                "كلمة المرور، إن كان الملف محمياً",
+                _t("كلمة المرور، إن كان الملف محمياً", "Password, if the file is protected"),
                 type="password",
-                key="ui_password",
-                help="اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.",
+                key=_wkey("ui_password"),
+                help=_t("اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.", "Leave empty if the file opens without a password."),
             )
             if target != "excel":
                 page_spec = st.text_input(
-                    "نطاق الصفحات",
+                    _t("نطاق الصفحات", "Pages"),
                     value="",
-                    key="ui_pages",
-                    placeholder="كل الصفحات، أو 1-5، أو 3,4,7",
-                    help="اتركه فارغاً لتحويل كل الصفحات.",
+                    key=_wkey("ui_pages"),
+                    placeholder=_t("كل الصفحات، أو 1-5، أو 3,4,7", "All pages, or 1-5, or 3,4,7"),
+                    help=_t("اتركه فارغاً لتحويل كل الصفحات.", "Leave empty to convert every page."),
                 )
             if target == "word":
                 tables_mode = st.radio(
-                    "الجداول والرسوم",
+                    _t("الجداول والرسوم", "Tables and drawings"),
                     options=("editable", "visual"),
-                    format_func=lambda item: "جدول قابل للتعديل" if item == "editable" else "كتلة بصرية ثابتة",
+                    format_func=lambda item: _t("جدول قابل للتعديل", "Editable table") if item == "editable" else _t("كتلة بصرية ثابتة", "Fixed picture"),
                     horizontal=True,
-                    key="word_tables",
+                    key=_wkey("word_tables"),
                 )
-                merge = st.checkbox("دمج الأسطر في فقرات متصلة", value=True, key="word_merge")
-                preserve = st.checkbox("الحفاظ على الصفحة الأولى / الغلاف كصورة", value=False, key="word_preserve")
-                lock_header = st.checkbox("تثبيت الهيدر", value=True, key="word_lock_header")
-                lock_footer = st.checkbox("تثبيت الفوتر", value=True, key="word_lock_footer")
+                merge = st.checkbox(_t("دمج الأسطر في فقرات متصلة", "Join lines into paragraphs"), value=True, key=_wkey("word_merge"))
+                preserve = st.checkbox(_t("الحفاظ على الصفحة الأولى / الغلاف كصورة", "Keep the first page / cover as a picture"), value=False, key=_wkey("word_preserve"))
+                lock_header = st.checkbox(_t("تثبيت الهيدر", "Fixed header"), value=True, key=_wkey("word_lock_header"))
+                lock_footer = st.checkbox(_t("تثبيت الفوتر", "Fixed footer"), value=True, key=_wkey("word_lock_footer"))
                 font_choice = st.selectbox(
-                    "الخط",
+                    _t("الخط", "Font"),
                     options=("Times New Roman", "Arial", "Calibri", "Simplified Arabic", ""),
-                    format_func=lambda item: item or "نفس خطوط الـ PDF",
-                    key="word_font",
-                    help="خط واحد لكل الملف، عربي وإنجليزي.",
+                    format_func=lambda item: item or _t("نفس خطوط الـ PDF", "The PDF's own fonts"),
+                    key=_wkey("word_font"),
+                    help=_t("خط واحد لكل الملف، عربي وإنجليزي.", "One font for the whole file, Arabic and English."),
                 )
             if target == "excel":
                 strict = st.checkbox(
-                    "بدون تخمين",
+                    _t("بدون تخمين", "No guessing"),
                     value=True,
-                    key="excel_strict",
-                    help="الخانة الفارغة تبقى فارغة ولا تُنسخ من الصف الأعلى.",
+                    key=_wkey("excel_strict"),
+                    help=_t("الخانة الفارغة تبقى فارغة ولا تُنسخ من الصف الأعلى.", "An empty cell stays empty instead of copying the row above."),
                 )
                 read_mode = st.radio(
-                    "وضع القراءة",
+                    _t("وضع القراءة", "Reading mode"),
                     ["accurate", "fast"],
-                    format_func=lambda item: "دقيق" if item == "accurate" else "سريع",
+                    format_func=lambda item: _t("دقيق", "Accurate") if item == "accurate" else _t("سريع", "Fast"),
                     horizontal=True,
-                    key="excel_mode",
+                    key=_wkey("excel_mode"),
                 )
                 os.environ["PDF_TOOL_MODE"] = read_mode
+        for name in _TRANSLATED_WIDGETS:
+            if _wkey(name) in st.session_state:
+                st.session_state[name] = st.session_state[_wkey(name)]
         if target == "excel" and uploaded is not None:
             try:
                 from engine.benchmark import estimate_text
@@ -3474,7 +3534,7 @@ def _render_home() -> None:
                 guess = estimate_text(uploaded.getvalue())
             except Exception:
                 guess = ""
-            if guess:
+            if guess and not _en():
                 st.caption(guess)
     if go and uploaded is not None:
         if target == "word":
@@ -3536,6 +3596,8 @@ def main() -> None:
     st.markdown(_CSS, unsafe_allow_html=True)
     if _desktop():
         st.markdown(_DESKTOP_CSS, unsafe_allow_html=True)
+    st.markdown(_language_css(), unsafe_allow_html=True)
+    _language_switch()
     _header()
     if _IMPORT_ERROR is not None:
         st.error("تعذّر تحميل أدوات التحويل. ثبّت المتطلبات ثم أعد تشغيل التطبيق: pip install -r requirements.txt")
@@ -3547,16 +3609,21 @@ def main() -> None:
         from engine.version import VERSION
 
         level, text = describe()
+        if _en():
+            text = {
+                "error": "No engine to read scanned pages is installed on this computer.",
+                "warn": "Reading scanned pages works, with fewer engines on this computer.",
+            }.get(level, text)
         with st.container(key="status"):
             if level == "error":
                 st.error(text)
             elif level == "warn":
                 st.warning(text)
-        status = f"الإصدار {VERSION}"
+        status = _t("الإصدار ", "Version ") + VERSION
     except Exception as exc:
-        status = f"تعذّر فحص محركات القراءة. {exc}"
+        status = _t("تعذّر فحص محركات القراءة. ", "Could not check the reading engines. ") + str(exc)
     st.markdown(
-        f'<p class="foot">تتم المعالجة على هذا الجهاز فقط · {html.escape(status)}</p>',
+        f'<p class="foot">{_t("تتم المعالجة على هذا الجهاز فقط", "Files are processed on this computer only")} · {html.escape(status)}</p>',
         unsafe_allow_html=True,
     )
 
