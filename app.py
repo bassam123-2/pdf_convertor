@@ -185,9 +185,18 @@ _ERROR_RULES = (
 
 _CSS = """
 <style>
+:root {
+  --ink: #23272E;
+  --muted: #6B717B;
+  --line: #D3D7DD;
+  --card: #FFFFFF;
+  --blue: #214B90;
+  --blue-dark: #1A3C74;
+  --red: #E3212E;
+}
 html, body, .stApp, [data-testid="stAppViewContainer"] {
   direction: rtl;
-  color: #142033;
+  color: var(--ink);
 }
 .stApp,
 [data-testid="stMarkdownContainer"] p,
@@ -203,14 +212,10 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
 .stApp [data-testid="stMarkdownContainer"] h2,
 .stApp [data-testid="stMarkdownContainer"] h3,
 .stApp [data-testid="stMarkdownContainer"] li,
-.stApp [data-testid="stWidgetLabel"] p,
-.hero, .hero h1, .hero p, .note, .note li {
+.stApp [data-testid="stWidgetLabel"] p {
   text-align: start !important;
 }
-.stApp button [data-testid="stMarkdownContainer"] p,
-[data-testid="stTab"] [data-testid="stMarkdownContainer"] p {
-  text-align: center !important;
-}
+.stApp button [data-testid="stMarkdownContainer"] p { text-align: center !important; }
 [data-testid="stIconMaterial"] {
   font-family: "Material Symbols Rounded" !important;
   font-weight: 400 !important;
@@ -224,313 +229,192 @@ html, body, .stApp, [data-testid="stAppViewContainer"] {
   overflow: hidden !important;
 }
 [data-testid="stHeaderActionElements"] { display: none !important; }
-.stApp { color-scheme: light; background: #F3F0E8; }
-::selection { background: rgba(15, 110, 107, 0.18); }
-
-[data-testid="stHeader"] {
-  background: rgba(243, 240, 232, 0.92);
+.stApp {
+  color-scheme: light;
+  background: radial-gradient(ellipse at 50% 0, #F4F5F7 0, #DCDFE3 75%) fixed;
 }
+::selection { background: rgba(33, 75, 144, 0.18); }
+[data-testid="stHeader"] { background: transparent; }
 [data-testid="stDecoration"], footer, #MainMenu { display: none; }
 [data-testid="stToolbar"] { visibility: hidden; height: 0; }
-
 [data-testid="stMainBlockContainer"], .block-container {
   max-width: 1080px;
-  padding-top: 1.5rem;
-  padding-bottom: 3.2rem;
+  padding-top: 1.2rem;
+  padding-bottom: 2.4rem;
 }
 
-.hero {
-  display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 1.5rem;
-  position: relative;
-  overflow: hidden;
-  color: #F7F4EE;
-  border-radius: 24px;
-  padding: 1.7rem 1.7rem 1.55rem;
-  background:
-    radial-gradient(420px 220px at 0% 0%, rgba(226, 196, 138, 0.22), transparent 70%),
-    linear-gradient(155deg, #10243A 0%, #17324C 58%, #1A4148 100%);
-  box-shadow: 0 18px 46px rgba(16, 36, 58, 0.16);
+/* Header: the logo in the middle, the name under it, then the title. */
+.brand { text-align: center; margin: 0 auto 1.2rem; }
+.brand-mark {
+  width: 76px; height: 76px; margin: 0 auto 0.4rem;
+  background: #FFFFFF; border-radius: 18px;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
 }
-.hero-copy { position: relative; z-index: 1; min-width: 0; flex: 1 1 auto; }
-.eyebrow, .hero-kicker {
-  margin: 0;
-  color: #E2C48A;
-  font-size: 0.82rem;
-  font-weight: 700;
-}
-.hero h1 {
-  margin: 0.35rem 0 0.55rem !important;
+.brand-mark img { width: 58px; height: auto; }
+.brand-name { font-size: 1.05rem; font-weight: 700; color: var(--ink); }
+.brand-owner { font-size: 0.78rem; color: var(--muted); }
+.stApp .brand h1 {
+  margin: 0.9rem 0 0.2rem !important;
   padding: 0 !important;
   font-family: "IBM Plex Sans Arabic", "Segoe UI", Tahoma, sans-serif;
-  font-size: 2.15rem !important;
-  line-height: 1.35 !important;
-  font-weight: 700;
-  letter-spacing: 0;
-}
-.hero .lead {
-  margin: 0;
-  max-width: 38rem;
-  color: rgba(247, 244, 238, 0.82);
-  font-size: 1.05rem;
-  line-height: 1.8;
-}
-.pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.45rem;
-  margin: 1.05rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-.pills li {
-  flex: 0 0 auto !important;
-  width: max-content !important;
-  max-width: none !important;
-  min-width: max-content !important;
-  white-space: nowrap !important;
-  border: 1px solid rgba(247, 244, 238, 0.2);
-  background: rgba(255, 255, 255, 0.05);
-  border-radius: 999px;
-  padding: 0.32rem 0.75rem;
-  font-size: 0.86rem;
-}
-.hero-side {
-  position: relative;
-  z-index: 1;
-  flex: 0 0 210px;
-  display: flex;
-  align-items: center;
-}
-.sheet {
-  width: 100%;
-  border-radius: 16px;
-  padding: 0.95rem 0.95rem 0.8rem;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  backdrop-filter: blur(6px);
-}
-.sheet b {
-  display: block;
-  margin-bottom: 0.55rem;
-  color: #E2C48A;
-  font-size: 0.78rem;
-  font-weight: 700;
-}
-.sheet i {
-  display: block;
-  margin-top: 0.45rem;
-  padding-top: 0.45rem;
-  border-top: 1px solid rgba(247, 244, 238, 0.12);
-  color: #F7F4EE;
-  font-style: normal;
-  font-size: 0.92rem;
-  line-height: 1.55;
-}
-
-[data-testid="stTabs"] { margin-top: 1.1rem; }
-[data-testid="stTabs"] [role="tablist"] {
-  gap: 0.45rem;
-  background: transparent;
-  border: 0;
-}
-[data-testid="stTab"] {
-  height: auto;
-  border-radius: 12px;
-  padding: 0.55rem 1rem;
-  background: transparent;
-  color: #4A5968;
-  font-weight: 700;
-}
-[data-testid="stTab"] p { margin: 0; color: inherit; font-weight: 700; }
-[data-testid="stTab"][aria-selected="true"] {
-  background: #FFFFFF;
-  color: #0F6E6B;
-  box-shadow: 0 8px 22px rgba(20, 32, 51, 0.05);
-}
-[data-testid="stTab"] .react-aria-SelectionIndicator { display: none; }
-[data-testid="stTabPanel"] {
-  background: #FFFFFF;
-  border-radius: 20px;
-  padding: 1.2rem 1.2rem 1.05rem;
-  box-shadow: 0 14px 36px rgba(20, 32, 51, 0.05);
-}
-
-.tool-head h2 {
-  margin: 0.15rem 0 0.35rem !important;
-  padding: 0 !important;
-  font-size: 1.45rem !important;
+  font-size: 1.95rem !important;
   line-height: 1.4 !important;
   font-weight: 700;
-  color: #142033;
+  color: var(--ink);
+  text-align: center !important;
 }
-.tool-head p { margin: 0; color: #4E5D6C; line-height: 1.75; }
-.tool-head { margin-bottom: 0.95rem; }
+.brand h1 em { font-style: normal; color: var(--blue); }
+.stApp [data-testid="stMarkdownContainer"] p.brand-lead { margin: 0 !important; color: var(--muted); font-size: 0.98rem; text-align: center !important; }
+.brand-rule { width: 60px; height: 3px; margin: 0.85rem auto 0; background: var(--red); border-radius: 2px; }
 
-.note {
-  background: #F7F4EE;
-  border: 1px solid rgba(20, 32, 51, 0.05);
-  border-radius: 16px;
-  padding: 0.95rem 0.95rem 0.8rem;
-}
-.note h3 {
-  margin: 0 0 0.75rem !important;
-  padding: 0 !important;
-  font-size: 1rem !important;
-  line-height: 1.5 !important;
-  color: #142033;
-}
-.note ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.72rem; }
-.note li { display: grid; grid-template-columns: auto 1fr; gap: 0.65rem; align-items: start; }
-.note .n {
-  width: 1.55rem;
-  height: 1.55rem;
-  border-radius: 999px;
-  background: #10243A;
-  color: #F7F4EE;
-  display: grid;
-  place-items: center;
-  font-size: 0.75rem;
-  font-weight: 700;
-}
-.note strong { display: block; font-size: 0.94rem; color: #142033; }
-.note span { display: block; margin-top: 0.1rem; color: #4E5D6C; font-size: 0.86rem; line-height: 1.6; }
+/* The working column. */
+.st-key-home, .st-key-status { max-width: 760px; margin: 0 auto; }
+.excel-hint { margin: 0 !important; color: var(--muted); font-size: 0.92rem; }
 
-.section-label {
-  margin: 0.85rem 0 0.4rem;
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: #142033;
-}
-.preview {
-  background: #FBF9F5;
-  border: 1px solid rgba(20, 32, 51, 0.06);
-  border-radius: 14px;
-  padding: 0.85rem 1rem 0.45rem;
-}
-.preview h4 { margin: 0.15rem 0 0.35rem; font-size: 1.05rem; color: #142033; }
-.preview p { margin: 0 0 0.55rem; color: #243246; line-height: 1.8; }
-.file-meta { margin: 0.15rem 0 0.35rem; color: #4E5D6C; font-size: 0.9rem; }
-.foot {
-  margin-top: 0.9rem;
-  color: #6A7784;
-  font-size: 0.84rem;
-  text-align: center;
-}
-
+/* Drop zone. */
 [data-testid="stFileUploaderDropzone"] {
-  background: #FBF9F5;
-  border: 1.5px dashed #D5C7AE;
-  border-radius: 16px;
-  min-height: 5.5rem;
+  background: var(--card);
+  border: 1.5px dashed #B5BCC6;
+  border-radius: 20px;
+  min-height: 7.5rem;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 1.4rem;
 }
-[data-testid="stFileUploaderDropzone"] button {
+[data-testid="stFileUploaderDropzoneInstructions"] { order: -1; }
+[data-testid="stFileUploaderDropzone"] svg { color: var(--blue); }
+[data-testid="stFileUploaderDropzoneInstructions"] { text-align: center; }
+[data-testid="stFileUploaderDropzone"] > span > button {
   min-width: 9rem;
-  min-height: 2.5rem;
+  min-height: 2.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
 }
-[data-testid="stFileUploaderDropzone"] button p {
+[data-testid="stFileUploaderDropzone"] > span > button p {
   font-size: 0 !important;
   line-height: 0 !important;
   color: transparent !important;
 }
-[data-testid="stFileUploaderDropzone"] button p::after {
+[data-testid="stFileUploaderDropzone"] > span > button p::after {
   content: "اختيار ملف";
-  font-size: 0.95rem !important;
+  font-size: 0.92rem !important;
   line-height: 1.4 !important;
   font-weight: 700;
-  color: #142033;
+  color: var(--ink);
 }
 [data-testid="stFileUploaderDropzoneInstructions"] span {
   font-size: 0 !important;
   color: transparent !important;
 }
 [data-testid="stFileUploaderDropzoneInstructions"] span::after {
-  content: "ملف PDF واحد · حتى 200 م.ب";
-  font-size: 0.9rem;
+  content: "أفلت ملف PDF هنا";
+  font-size: 1.05rem;
   line-height: 1.6;
-  font-weight: 600;
-  color: #3E4C5A;
+  font-weight: 700;
+  color: var(--ink);
 }
+[data-testid="stFileUploaderDropzoneInstructions"] small { display: none; }
+
+/* Format cards: a radio drawn as three cards. */
+.st-key-format { margin-top: 0.6rem; }
+.st-key-format [data-testid="stElementContainer"], .st-key-format [data-testid="stRadio"] { width: 100% !important; }
+.st-key-format [role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: 0.9rem; width: 100%; }
+.st-key-format [role="radiogroup"] > div { flex: 1 1 0; min-width: 0; }
+.st-key-format [data-testid="stRadioOption"] {
+  width: 100%;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0.9rem 1.1rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+  cursor: pointer;
+}
+.st-key-format [data-testid="stRadioOption"] > div > div:first-child,
+.st-key-mode [data-testid="stRadioOption"] > div > div:first-child { display: none; }
+.st-key-format [data-testid="stRadioOption"]::before {
+  width: 40px; height: 40px; margin-bottom: 0.55rem;
+  border-radius: 11px; color: #FFFFFF;
+  display: flex; align-items: center; justify-content: center;
+  font: 800 17px "Segoe UI", Arial, sans-serif;
+}
+.st-key-format [data-testid="stRadioOption"] p { font-size: 1rem !important; font-weight: 700; color: var(--ink); margin: 0; }
+.st-key-format [data-testid="stRadioOption"]::after { color: var(--muted); font-size: 0.82rem; margin-top: 0.1rem; }
+.st-key-format [role="radiogroup"] > div[data-selected="true"] > [data-testid="stRadioOption"] {
+  border: 1.5px solid var(--blue);
+  box-shadow: 0 0 0 3px rgba(33, 75, 144, 0.14);
+}
+
+/* Mode pills, direction and the convert button on one line. */
+.st-key-controls { margin-top: 0.4rem; }
+.st-key-mode [role="radiogroup"] { gap: 0.5rem; flex-wrap: nowrap; }
+.st-key-mode [data-testid="stRadioOption"] {
+  margin: 0;
+  padding: 0.45rem 1rem;
+  border-radius: 999px;
+  background: #ECEEF1;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.st-key-mode [data-testid="stRadioOption"] p { margin: 0; font-size: 0.9rem; color: #4A505A; white-space: nowrap; }
+.st-key-mode [role="radiogroup"] > div[data-selected="true"] > [data-testid="stRadioOption"] { background: var(--ink); border-color: var(--ink); }
+.st-key-mode [role="radiogroup"] > div[data-selected="true"] p { color: #FFFFFF; font-weight: 600; }
+.st-key-controls [data-baseweb="select"] > div { border-radius: 999px; background: #ECEEF1; }
+.stApp button[kind="primary"], [data-testid="stBaseButton-primary"] {
+  background: var(--blue);
+  border: 1px solid var(--blue);
+  color: #FFFFFF;
+  border-radius: 999px;
+  font-weight: 700;
+  min-height: 2.75rem;
+  box-shadow: 0 6px 18px rgba(33, 75, 144, 0.3);
+}
+.stApp button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover {
+  background: var(--blue-dark);
+  border-color: var(--blue-dark);
+  color: #FFFFFF;
+}
+.stApp button:disabled { opacity: 0.5; box-shadow: none; }
+.st-key-home [data-testid="stExpander"] { margin-top: 0.6rem; background: rgba(255, 255, 255, 0.55); }
+
+/* Results and review screens below. */
+.section-label {
+  margin: 0.85rem 0 0.4rem;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+.preview {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0.85rem 1rem 0.45rem;
+}
+.preview h4 { margin: 0.15rem 0 0.35rem; font-size: 1.05rem; color: var(--ink); }
+.preview p { margin: 0 0 0.55rem; color: #2F3540; line-height: 1.8; }
+.stApp [data-testid="stMarkdownContainer"] p.foot { margin-top: 1.4rem; color: var(--muted); font-size: 0.8rem; text-align: center !important; }
 [data-testid="stMetric"] {
-  background: #F7F4EE;
-  border: 1px solid rgba(20, 32, 51, 0.05);
+  background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 14px;
   padding: 0.7rem 0.8rem;
 }
 [data-testid="stAlert"], [data-testid="stExpander"] { border-radius: 14px; }
 [data-testid="stTextInput"] input { direction: ltr; text-align: left; }
-.stApp button[kind="primary"], [data-testid="stBaseButton-primary"] {
-  background: #0F6E6B;
-  border: 1px solid #0F6E6B;
-  color: #FFFFFF;
-  border-radius: 12px;
-  font-weight: 700;
-  min-height: 2.75rem;
-}
-.stApp button[kind="primary"]:hover, [data-testid="stBaseButton-primary"]:hover {
-  background: #0C5C59;
-  border-color: #0C5C59;
-  color: #FFFFFF;
-}
-.stApp button:disabled { opacity: 0.5; }
 
-@media (max-width: 820px) {
-  .hero { flex-direction: column; padding: 1.3rem; }
-  .hero h1 { font-size: 1.7rem; }
-  .hero-side { flex-basis: auto; width: 100%; }
+@media (max-width: 720px) {
+  .st-key-format [role="radiogroup"] { flex-wrap: wrap; }
+  .brand h1 { font-size: 1.5rem !important; }
 }
 </style>
 """
 
-
-_HERO = """
-<section class="hero">
-  <div class="hero-copy">
-    <p class="hero-kicker">محوّل المستندات</p>
-    <h1>PDF إلى وورد وإكسل وباوربوينت</h1>
-    <p class="lead">استخرج النصوص والفقرات إلى مستند وورد، أو الجداول وفواتير المبيعات إلى ملف إكسل، أو الصفحات إلى شرائح باوربوينت. الكتابة العربية من اليمين إلى اليسار، والملف يبقى على هذا الجهاز.</p>
-    <ul class="pills">
-      <li>فقرات عربية من اليمين</li>
-      <li>جداول بترويسة وحدود</li>
-      <li>معالجة على هذا الجهاز</li>
-    </ul>
-  </div>
-  <div class="hero-side">
-    <div class="sheet">
-      <b>ماذا تستلم</b>
-      <i>مستند وورد بفقرات قابلة للتعديل</i>
-      <i>ورقة إكسل تُفتح من اليمين</i>
-      <i>ترويسة، حدود، وأعمدة مضبوطة</i>
-    </div>
-  </div>
-</section>
-"""
-
-
-_HERO_WORD = """
-<section class="hero">
-  <div class="hero-copy">
-    <p class="hero-kicker">PDF Converter</p>
-    <h1>PDF إلى وورد وباوربوينت</h1>
-    <p class="lead">حوّل ملف PDF إلى مستند وورد أو عرض باوربوينت تقدر تعدّل عليه: فقرات، عناوين، جداول وصور، بالعربي والإنجليزي. كل شيء يتم على هذا الجهاز، ولا يُرفع أي ملف إلى الإنترنت.</p>
-    <ul class="pills">
-      <li>عربي وإنجليزي</li>
-      <li>جداول قابلة للتعديل</li>
-      <li>يعمل من غير إنترنت</li>
-    </ul>
-  </div>
-  <div class="hero-side">
-    <div class="sheet">
-      <b>ماذا تستلم</b>
-      <i>فقرات وعناوين قابلة للتعديل</i>
-      <i>جداول حقيقية، والصور في أماكنها</i>
-      <i>هيدر وفوتر مثل الأصل</i>
-    </div>
-  </div>
-</section>
-"""
 
 # In the app window there is no browser around the page: Streamlit's own bar,
 # its "running" figure and the page margin above the card are taken away.
@@ -598,36 +482,6 @@ def _convert_word(data: bytes, filename: str, password: str, options: WordOption
         build = read_word_build(source, password or "", options)
         counts = write_word_build(build, target)
         return read_output(target), counts, build
-
-
-def _word_options_guide() -> None:
-    """Arabic notes for the choices before conversion and the fixes after it."""
-    with st.expander("دليل خيارات وورد", expanded=False):
-        st.markdown(
-            """
-**قبل التحويل**
-
-**اللغة والاتجاه.** «تلقائي / مختلط» يقرر اتجاه كل فقرة وجدول من حروفها، فالعربي من اليمين والإنجليزي من اليسار في الملف نفسه. «عربي» يُلزم الكتابة من اليمين في الفقرات والجداول والهوامش. «إنجليزي» يُلزم الكتابة من اليسار.
-
-**الهيدر والفوتر.** يُقرآن من الصفحات المختارة معاً، لا من الصفحة الأولى وحدها. ما يتكرر هو الرأس والذيل. حدّ الجدول وخط أزرق تحت الشعار لا يُحسبان رأساً. الشريط الملوّن يُقصّ صورةً ويُثبَّت في هامش وورد، من غير خط زائد تحته.
-
-**الحفاظ على الصفحة الأولى / الغلاف.** فعّله عندما تكون الصفحة الأولى غلافاً أو لوحة بصرية. تبقى صورة واحدة بلا هيدر ولا فوتر ولا إعادة سطر. أوقفه عندما تكون الصفحة الأولى نصاً عادياً تريد تحريره.
-
-**تثبيت الهيدر.** يثبّت شريط الرأس بعرض الصفحة، بارتفاع محسوب، ومن غير خط زائد أو فراغ كبير تحته. أوقفه إذا كان المستند بلا رأس متكرر.
-
-**تثبيت الفوتر.** يثبّت مسافة الفوتر عن حافة الصفحة وعن المتن، ويبقي رقم الصفحة والنص الجاري على طرفين متقابلين من غير تداخل. أوقفه إذا لم يكن في الملف فوتر.
-
-**نطاق الصفحات.** اتركه فارغاً لتحويل كل الصفحات. `1-5` صفحة متتالية، و`3,4,7` صفحات متفرقة.
-
-**دمج الفقرات.** يضم الأسطر المتتالية في فقرة عربية متصلة. أوقفه إذا كان كل سطر عنواناً أو صفاً يجب أن يبقى وحده.
-
-**الجداول والرسوم.** «جدول قابل للتعديل» يحوّل الشبكة إلى خلايا وورد. «كتلة بصرية» تُبقي الجدول صورة عندما يكون التخطيط متداخلاً ولا تريد أن يتفكك.
-
-**بعد التحويل**
-
-**معاينة قبل التنزيل.** تظهر كل صفحة من ملف الوورد كما سيفتحها وورد، بجانب صفحة الـ PDF الأصلية. تنقّل بين الصفحات وقارن، ثم نزّل الملف.
-            """
-        )
 
 
 def _convert_excel(data: bytes, filename: str, password: str, progress, strict: bool = True, direction: str = "auto") -> dict:
@@ -701,23 +555,6 @@ def _clip(text: str, limit: int = 320) -> str:
     return compact[: limit - 1].rstrip() + "…"
 
 
-def _note(title: str, items: list[tuple[str, str]]) -> str:
-    rows = []
-    for index, (heading, body) in enumerate(items, start=1):
-        rows.append(
-            "<li>"
-            f'<span class="n">{index}</span>'
-            f"<div><strong>{html.escape(heading)}</strong><span>{html.escape(body)}</span></div>"
-            "</li>"
-        )
-    return (
-        '<div class="note">'
-        f"<h3>{html.escape(title)}</h3>"
-        f"<ol>{''.join(rows)}</ol>"
-        "</div>"
-    )
-
-
 def _fail(status, exc: BaseException, unexpected: bool = False) -> None:
     status.update(label="تعذّر التحويل", state="error", expanded=True)
     if unexpected:
@@ -725,153 +562,6 @@ def _fail(status, exc: BaseException, unexpected: bool = False) -> None:
         st.exception(exc)
         return
     st.error(_arabic_error(exc))
-
-
-def _render_word() -> None:
-    form, aside = st.columns([1.55, 0.85], gap="large", vertical_alignment="top")
-    with form:
-        st.markdown(
-            """
-            <div class="tool-head">
-              <p class="eyebrow">الأداة الأولى</p>
-              <h2>نص وفقرات إلى وورد</h2>
-              <p>يقرأ العناوين والفقرات والجداول من PDF ويكتبها في مستند وورد. قبل التحويل تُحدَّد الصفحات والهوامش، وبعده يمكن إعادة قراءة صفحة واحدة من غير المساس بباقي المستند.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        uploaded = st.file_uploader(
-            "ملف PDF",
-            type=["pdf"],
-            key="word_pdf",
-            help="يُقرأ الملف على هذا الجهاز، ويُحذف الملف المؤقت بعد إنشاء مستند وورد.",
-        )
-        _remember_upload("word", uploaded)
-        if uploaded is not None:
-            st.markdown(
-                f'<p class="file-meta">{html.escape(uploaded.name)} · {_size_label(uploaded.size)}</p>',
-                unsafe_allow_html=True,
-            )
-        password = st.text_input(
-            "كلمة المرور، إن كان الملف محمياً",
-            type="password",
-            key="word_password",
-            help="اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.",
-        )
-        st.markdown('<div class="section-label">قبل التحويل</div>', unsafe_allow_html=True)
-        layout_mode = st.radio(
-            "شكل ملف الوورد",
-            options=("editable", "faithful"),
-            format_func=lambda item: {
-                "editable": "قابل للتعديل (فقرات عادية) - موصى به",
-                "faithful": "مطابق لشكل الـ PDF (مربعات نص)",
-            }[item],
-            horizontal=True,
-            key="word_layout_mode",
-            help=(
-                "قابل للتعديل: نص عادي يلتف داخل الصفحة، والأعمدة المتجاورة في خلايا جدول بلا حدود. "
-                "مطابق للشكل: كل سطر في مكانه بالضبط فوق صورة الصفحة، لكن التعديل عليه صعب."
-            ),
-        )
-        page_spec = st.text_input(
-            "نطاق الصفحات",
-            value="",
-            key="word_pages",
-            placeholder="كل الصفحات، أو 1-5، أو 3,4,7",
-            help="اتركه فارغاً لتحويل كل الصفحات.",
-        )
-        # Everything else has a default that suits almost every file, so it
-        # waits under one closed section instead of crowding the page.
-        with st.expander("خيارات متقدمة", expanded=False):
-            st.caption("القيم الافتراضية تناسب أغلب الملفات. غيّرها فقط إذا ظهرت مشكلة في ملف معيّن.")
-            direction = st.radio(
-                "اللغة والاتجاه",
-                options=("auto", "rtl", "ltr"),
-                format_func=lambda item: {
-                    "auto": "تلقائي / مختلط",
-                    "rtl": "عربي - من اليمين لليسار",
-                    "ltr": "إنجليزي - من اليسار لليمين",
-                }[item],
-                horizontal=True,
-                key="word_direction",
-                help="تلقائي يميّز العربي من الإنجليزي داخل الملف. عربي يُلزم اليمين. إنجليزي يُلزم اليسار.",
-            )
-            tables_mode = st.radio(
-                "الجداول والرسوم",
-                options=("editable", "visual"),
-                format_func=lambda item: "جدول قابل للتعديل" if item == "editable" else "كتلة بصرية ثابتة",
-                horizontal=True,
-                key="word_tables",
-            )
-            merge = st.checkbox(
-                "دمج الأسطر في فقرات متصلة",
-                value=True,
-                key="word_merge",
-                help="الأسطر المتتالية تصبح فقرة واحدة. أوقفه إذا كان كل سطر عنصراً مستقلاً.",
-            )
-            preserve = st.checkbox(
-                "الحفاظ على الصفحة الأولى / الغلاف كصورة",
-                value=False,
-                key="word_preserve",
-                help="الصفحة الأولى تبقى صورة كاملة، بلا هيدر ولا فوتر ولا إعادة سطر.",
-            )
-            lock_header = st.checkbox(
-                "تثبيت الهيدر",
-                value=True,
-                key="word_lock_header",
-                help="شريط الرأس بعرض الصفحة، بارتفاع ثابت، ومن غير خط زائد تحته.",
-            )
-            lock_footer = st.checkbox(
-                "تثبيت الفوتر",
-                value=True,
-                key="word_lock_footer",
-                help="مسافة ثابتة عن حافة الصفحة، ورقم الصفحة مقابل النص الجاري.",
-            )
-            font_choice = st.selectbox(
-                "الخط",
-                options=("Times New Roman", "Arial", "Calibri", "Simplified Arabic", ""),
-                format_func=lambda item: item or "نفس خطوط الـ PDF",
-                key="word_font",
-                help="خط واحد لكل الملف، عربي وإنجليزي. Times New Roman موجود على كل ويندوز، فالملف يظهر بنفس الشكل على أي جهاز.",
-            )
-        if st.button(
-            "تحويل إلى وورد",
-            key="word_convert",
-            type="primary",
-            width="stretch",
-            disabled=uploaded is None,
-        ):
-            _run_word(
-                uploaded,
-                password,
-                WordOptions(
-                    preserve_first_page=bool(preserve),
-                    lock_header=bool(lock_header),
-                    lock_footer=bool(lock_footer),
-                    page_spec=page_spec or "",
-                    merge_paragraphs=bool(merge),
-                    tables_as_images=tables_mode == "visual",
-                    fit_a4=True,
-                    direction=str(direction or "auto"),
-                    mode=str(layout_mode or "editable"),
-                    font=str(font_choice or ""),
-                ),
-            )
-        _show_word_result()
-    with aside:
-        st.markdown(
-            _note(
-                "في ملف وورد",
-                [
-                    ("اتجاه الفقرة", "الكتابة العربية تبدأ من اليمين وتجري باتجاهها الطبيعي."),
-                    ("جداول وصور", "الجداول تصبح جداول وورد حقيقية، والصور تبقى في أماكنها."),
-                    ("معاينة", "بعد التحويل تظهر صفحات الوورد بجانب صفحات الـ PDF قبل التنزيل."),
-                    ("التنزيل", "زر واحد، والملف يُفتح في وورد مباشرة."),
-                ],
-            ),
-            unsafe_allow_html=True,
-        )
-        _word_options_guide()
 
 
 def _run_word(uploaded, password: str, options: WordOptions) -> None:
@@ -1068,83 +758,6 @@ def _convert_pptx(data: bytes, filename: str, password: str, mode: str, pages: s
         return read_output(target), result
 
 
-def _render_pptx() -> None:
-    form, aside = st.columns([1.55, 0.85], gap="large", vertical_alignment="top")
-    with form:
-        st.markdown(
-            """
-            <div class="tool-head">
-              <p class="eyebrow">عرض تقديمي</p>
-              <h2>PDF إلى باوربوينت</h2>
-              <p>كل صفحة في الـ PDF تصبح شريحة: النص في مربعات نص قابلة للتعديل بنفس الخط والحجم واللون، والجداول جداول باوربوينت حقيقية، والصور عناصر مستقلة، والخلفية والأشكال كما هي. العربي من اليمين إلى اليسار، والإنجليزي من اليسار.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        uploaded = st.file_uploader(
-            "ملف PDF",
-            type=["pdf"],
-            key="pptx_pdf",
-            help="يُقرأ الملف على هذا الجهاز، ويُحذف الملف المؤقت بعد إنشاء العرض.",
-        )
-        _remember_upload("pptx", uploaded)
-        if uploaded is not None:
-            st.markdown(
-                f'<p class="file-meta">{html.escape(uploaded.name)} · {_size_label(uploaded.size)}</p>',
-                unsafe_allow_html=True,
-            )
-        password = st.text_input(
-            "كلمة المرور، إن كان الملف محمياً",
-            type="password",
-            key="pptx_password",
-            help="اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.",
-        )
-        st.markdown('<div class="section-label">قبل التحويل</div>', unsafe_allow_html=True)
-        mode = st.radio(
-            "شكل الشرائح",
-            options=("editable", "picture"),
-            format_func=lambda item: {
-                "editable": "قابل للتعديل (نص وجداول وصور) - موصى به",
-                "picture": "صورة طبق الأصل لكل صفحة",
-            }[item],
-            horizontal=True,
-            key="pptx_mode",
-            help=(
-                "قابل للتعديل: النص في مربعات نص، والجداول جداول حقيقية، فوق خلفية الصفحة. "
-                "صورة طبق الأصل: كل صفحة صورة واحدة على شريحتها، لا تُعدّل لكنها مطابقة تماماً."
-            ),
-        )
-        page_spec = st.text_input(
-            "نطاق الصفحات",
-            value="",
-            key="pptx_pages",
-            placeholder="كل الصفحات، أو 1-5، أو 3,4,7",
-            help="اتركه فارغاً لتحويل كل الصفحات.",
-        )
-        if st.button(
-            "تحويل إلى باوربوينت",
-            type="primary",
-            width="stretch",
-            key="pptx_convert",
-            disabled=uploaded is None,
-        ):
-            _run_pptx(uploaded, password, str(mode or "editable"), page_spec or "")
-        _show_pptx_result()
-    with aside:
-        st.markdown(
-            _note(
-                "في ملف باوربوينت",
-                [
-                    ("شريحة لكل صفحة", "حجم الشريحة بحجم صفحة الـ PDF، فلا يتغير شكل التصميم."),
-                    ("نص قابل للتعديل", "الأسطر المتتالية في مربع واحد، والعربي يبدأ من اليمين."),
-                    ("جداول وصور", "الجداول جداول باوربوينت بألوانها وحدودها، والصور تتحرك وتتغير مقاساتها."),
-                    ("ملفات مصورة", "الصفحات الممسوحة تُقرأ كلماتها وتُكتب نصاً فوق صورة الصفحة."),
-                ],
-            ),
-            unsafe_allow_html=True,
-        )
-
-
 def _run_pptx(uploaded, password: str, mode: str, pages: str) -> None:
     with st.status("جارٍ إنشاء الشرائح...", expanded=False) as status:
         bar = st.progress(0.0)
@@ -1277,88 +890,6 @@ def _show_pptx_result() -> None:
         icon=":material/download:",
         icon_position="right",
     )
-
-
-def _render_excel() -> None:
-    form, aside = st.columns([1.55, 0.85], gap="large", vertical_alignment="top")
-    with form:
-        st.markdown(
-            """
-            <div class="tool-head">
-              <p class="eyebrow">الأداة الثانية</p>
-              <h2>جداول وفواتير إلى إكسل</h2>
-              <p>بعد التحويل يظهر العدد، ثم خلية واحدة للمراجعة مع صورة الصف، ثم زر تنزيل واحد.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        uploaded = st.file_uploader(
-            "ملف PDF",
-            type=["pdf"],
-            key="excel_pdf",
-            help="الجداول الرقمية تُقرأ من النص. النسخة الممسوحة تُقرأ على هذا الجهاز.",
-        )
-        _remember_upload("excel", uploaded)
-        if uploaded is not None:
-            st.markdown(
-                f'<p class="file-meta">{html.escape(uploaded.name)} · {_size_label(uploaded.size)}</p>',
-                unsafe_allow_html=True,
-            )
-        password = st.text_input(
-            "كلمة المرور، إن كان الملف محمياً",
-            type="password",
-            key="excel_password",
-            help="اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.",
-        )
-        direction = st.radio(
-            "اللغة والاتجاه",
-            ["auto", "rtl", "ltr"],
-            format_func=lambda item: {"auto": "تلقائي / مختلط", "rtl": "عربي - من اليمين لليسار", "ltr": "إنجليزي - من اليسار لليمين"}[item],
-            horizontal=True,
-            key="excel_direction",
-        )
-        with st.expander("متقدم", expanded=False):
-            st.caption("بدون تخمين: الخانة الفارغة تبقى فارغة ولا تُنسخ من الصف الأعلى.")
-            strict = st.checkbox("بدون تخمين", value=True, key="excel_strict")
-            st.caption("الوضعان يقرآن الصفحة بالطريقة نفسها. السريع يقلل عدد العمليات والذاكرة.")
-            mode = st.radio(
-                "وضع القراءة",
-                ["accurate", "fast"],
-                format_func=lambda item: "دقيق" if item == "accurate" else "سريع",
-                horizontal=True,
-                key="excel_mode",
-            )
-        os.environ["PDF_TOOL_MODE"] = mode
-        if uploaded is not None:
-            try:
-                from engine.benchmark import estimate_text
-
-                guess = estimate_text(uploaded.getvalue())
-            except Exception:
-                guess = ""
-            if guess:
-                st.caption(guess)
-        if st.button(
-            "تحويل إلى إكسل",
-            key="excel_convert",
-            type="primary",
-            width="stretch",
-            disabled=uploaded is None,
-        ):
-            _run_excel(uploaded, password, strict, str(direction))
-        _show_excel_result()
-    with aside:
-        st.markdown(
-            _note(
-                "ثلاث خطوات",
-                [
-                    ("ارفع الملف", "ثم اضغط تحويل."),
-                    ("راجع الخلايا", "صورة الصف، ثم اختر القيمة أو اكتبها."),
-                    ("نزّل الملف", "زر واحد، بعد المراجعة أو قبلها."),
-                ],
-            ),
-            unsafe_allow_html=True,
-        )
 
 
 def _run_excel(uploaded, password: str, strict: bool = True, direction: str = "auto") -> None:
@@ -3779,6 +3310,202 @@ def _show_excel_result() -> None:
 
 
 
+_FORMATS = {
+    "word": ("Word", "W", "#2B579A", "مستند قابل للتعديل"),
+    "excel": ("Excel", "X", "#217346", "جداول وأرقام"),
+    "pptx": ("PowerPoint", "P", "#C43E1C", "عرض تقديمي"),
+}
+
+
+def _logo_uri() -> str:
+    """The company logo as a data address, so it shows without a file server."""
+    path = _Path(__file__).resolve().parent / "packaging" / "logo.png"
+    try:
+        return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    except OSError:
+        return ""
+
+
+def _header() -> None:
+    logo = _logo_uri()
+    picture = f'<div class="brand-mark"><img src="{logo}" alt=""></div>' if logo else ""
+    st.markdown(
+        f"""
+        <section class="brand">
+          {picture}
+          <div class="brand-name">محوّل المستندات</div>
+          <div class="brand-owner">مجموعة عبد اللطيف العيسى</div>
+          <h1>ملفاتك، <em>بالصيغة اللي بدك ياها</em></h1>
+          <p class="brand-lead">حوّل أي PDF عربي أو إنجليزي مع الحفاظ على التنسيق</p>
+          <div class="brand-rule"></div>
+        </section>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _format_tiles_css(choices: list[str]) -> str:
+    """Each format card gets its own letter, colour and one-line note."""
+    rules = []
+    for index, key in enumerate(choices, start=1):
+        _, letter, colour, note = _FORMATS[key]
+        item = f'.st-key-format [role="radiogroup"] > div:nth-child({index}) > [data-testid="stRadioOption"]'
+        rules.append(f'{item}::before {{ content: "{letter}"; background: {colour}; }}')
+        rules.append(f'{item}::after {{ content: "{note}"; }}')
+    return "<style>" + "\n".join(rules) + "</style>"
+
+
+def _render_home() -> None:
+    choices = ["word", "pptx"] if _excel_hidden() else ["word", "excel", "pptx"]
+    with st.container(key="home"):
+        uploaded = st.file_uploader(
+            "ملف PDF",
+            type=["pdf"],
+            key="main_pdf",
+            label_visibility="collapsed",
+            help="يُقرأ الملف على هذا الجهاز، ويُحذف الملف المؤقت بعد التحويل.",
+        )
+        for slot in choices:
+            _remember_upload(slot, uploaded)
+        st.markdown(_format_tiles_css(choices), unsafe_allow_html=True)
+        with st.container(key="format"):
+            target = st.radio(
+                "حوّل إلى",
+                options=choices,
+                format_func=lambda item: _FORMATS[item][0],
+                horizontal=True,
+                key="ui_format",
+                label_visibility="collapsed",
+            )
+        with st.container(key="controls"):
+            if target == "excel":
+                left, middle, button = st.columns([2.4, 1.5, 1.3], vertical_alignment="center")
+                with left:
+                    st.markdown('<p class="excel-hint">الجداول والفواتير إلى أوراق عمل</p>', unsafe_allow_html=True)
+                layout = "editable"
+            else:
+                left, middle, button = st.columns([2.4, 1.5, 1.3], vertical_alignment="center")
+                with left:
+                    with st.container(key="mode"):
+                        layout = st.radio(
+                            "الشكل",
+                            options=("editable", "faithful"),
+                            format_func=lambda item: "قابل للتعديل" if item == "editable" else "مطابق للأصل",
+                            horizontal=True,
+                            key="ui_layout",
+                            label_visibility="collapsed",
+                        )
+            with middle:
+                if target == "pptx":
+                    direction = "auto"
+                else:
+                    direction = st.selectbox(
+                        "الاتجاه",
+                        options=("auto", "rtl", "ltr"),
+                        format_func=lambda item: {
+                            "auto": "الاتجاه: تلقائي",
+                            "rtl": "الاتجاه: عربي",
+                            "ltr": "الاتجاه: إنجليزي",
+                        }[item],
+                        key="ui_direction",
+                        label_visibility="collapsed",
+                    )
+            with button:
+                go = st.button(
+                    "تحويل ←",
+                    key="ui_convert",
+                    type="primary",
+                    width="stretch",
+                    disabled=uploaded is None,
+                )
+        with st.expander("خيارات إضافية", expanded=False):
+            password = st.text_input(
+                "كلمة المرور، إن كان الملف محمياً",
+                type="password",
+                key="ui_password",
+                help="اترك الحقل فارغاً إذا كان الملف يُفتح من غير كلمة مرور.",
+            )
+            if target != "excel":
+                page_spec = st.text_input(
+                    "نطاق الصفحات",
+                    value="",
+                    key="ui_pages",
+                    placeholder="كل الصفحات، أو 1-5، أو 3,4,7",
+                    help="اتركه فارغاً لتحويل كل الصفحات.",
+                )
+            if target == "word":
+                tables_mode = st.radio(
+                    "الجداول والرسوم",
+                    options=("editable", "visual"),
+                    format_func=lambda item: "جدول قابل للتعديل" if item == "editable" else "كتلة بصرية ثابتة",
+                    horizontal=True,
+                    key="word_tables",
+                )
+                merge = st.checkbox("دمج الأسطر في فقرات متصلة", value=True, key="word_merge")
+                preserve = st.checkbox("الحفاظ على الصفحة الأولى / الغلاف كصورة", value=False, key="word_preserve")
+                lock_header = st.checkbox("تثبيت الهيدر", value=True, key="word_lock_header")
+                lock_footer = st.checkbox("تثبيت الفوتر", value=True, key="word_lock_footer")
+                font_choice = st.selectbox(
+                    "الخط",
+                    options=("Times New Roman", "Arial", "Calibri", "Simplified Arabic", ""),
+                    format_func=lambda item: item or "نفس خطوط الـ PDF",
+                    key="word_font",
+                    help="خط واحد لكل الملف، عربي وإنجليزي.",
+                )
+            if target == "excel":
+                strict = st.checkbox(
+                    "بدون تخمين",
+                    value=True,
+                    key="excel_strict",
+                    help="الخانة الفارغة تبقى فارغة ولا تُنسخ من الصف الأعلى.",
+                )
+                read_mode = st.radio(
+                    "وضع القراءة",
+                    ["accurate", "fast"],
+                    format_func=lambda item: "دقيق" if item == "accurate" else "سريع",
+                    horizontal=True,
+                    key="excel_mode",
+                )
+                os.environ["PDF_TOOL_MODE"] = read_mode
+        if target == "excel" and uploaded is not None:
+            try:
+                from engine.benchmark import estimate_text
+
+                guess = estimate_text(uploaded.getvalue())
+            except Exception:
+                guess = ""
+            if guess:
+                st.caption(guess)
+    if go and uploaded is not None:
+        if target == "word":
+            _run_word(
+                uploaded,
+                password,
+                WordOptions(
+                    preserve_first_page=bool(preserve),
+                    lock_header=bool(lock_header),
+                    lock_footer=bool(lock_footer),
+                    page_spec=page_spec or "",
+                    merge_paragraphs=bool(merge),
+                    tables_as_images=tables_mode == "visual",
+                    fit_a4=True,
+                    direction=str(direction or "auto"),
+                    mode=str(layout or "editable"),
+                    font=str(font_choice or ""),
+                ),
+            )
+        elif target == "pptx":
+            _run_pptx(uploaded, password, "picture" if layout == "faithful" else "editable", page_spec or "")
+        else:
+            _run_excel(uploaded, password, bool(strict), str(direction or "auto"))
+    if target == "word":
+        _show_word_result()
+    elif target == "pptx":
+        _show_pptx_result()
+    else:
+        _show_excel_result()
+
+
 def _desktop() -> bool:
     """Running inside the Windows app window (desktop_app.pyw)."""
     return os.environ.get("PDF_TOOL_DESKTOP") == "1"
@@ -3796,7 +3523,7 @@ def _page_icon():
 
 def main() -> None:
     st.set_page_config(
-        page_title="PDF Converter" if _desktop() else "محوّل PDF إلى وورد وإكسل وباوربوينت",
+        page_title="PDF Converter" if _desktop() else "محوّل المستندات",
         page_icon=_page_icon(),
         layout="wide",
         initial_sidebar_state="collapsed",
@@ -3809,41 +3536,27 @@ def main() -> None:
     st.markdown(_CSS, unsafe_allow_html=True)
     if _desktop():
         st.markdown(_DESKTOP_CSS, unsafe_allow_html=True)
-    st.markdown(_HERO_WORD if _excel_hidden() else _HERO, unsafe_allow_html=True)
+    _header()
+    if _IMPORT_ERROR is not None:
+        st.error("تعذّر تحميل أدوات التحويل. ثبّت المتطلبات ثم أعد تشغيل التطبيق: pip install -r requirements.txt")
+        st.exception(_IMPORT_ERROR)
+        return
+    _render_home()
     try:
         from engine.ocr_status import describe
         from engine.version import VERSION
 
         level, text = describe()
-        st.caption(f"الإصدار {VERSION}. التحديث: ثبّت ملف التثبيت الأحدث فوق هذه النسخة. الإعدادات تبقى على هذا الجهاز.")
-        if level == "error":
-            st.error(text)
-        elif level == "warn":
-            st.warning(text)
-        else:
-            st.caption(text)
+        with st.container(key="status"):
+            if level == "error":
+                st.error(text)
+            elif level == "warn":
+                st.warning(text)
+        status = f"الإصدار {VERSION}"
     except Exception as exc:
-        st.caption(f"تعذّر فحص محركات القراءة. {exc}")
-    if _IMPORT_ERROR is not None:
-        st.error("تعذّر تحميل أدوات التحويل. ثبّت المتطلبات ثم أعد تشغيل التطبيق: pip install -r requirements.txt")
-        st.exception(_IMPORT_ERROR)
-        return
-    if _excel_hidden():
-        word_tab, pptx_tab = st.tabs(["PDF إلى وورد", "PDF إلى باوربوينت"])
-        with word_tab:
-            _render_word()
-        with pptx_tab:
-            _render_pptx()
-    else:
-        word_tab, excel_tab, pptx_tab = st.tabs(["PDF إلى وورد", "PDF إلى إكسل", "PDF إلى باوربوينت"])
-        with word_tab:
-            _render_word()
-        with excel_tab:
-            _render_excel()
-        with pptx_tab:
-            _render_pptx()
+        status = f"تعذّر فحص محركات القراءة. {exc}"
     st.markdown(
-        '<p class="foot">تُعالج الملفات على هذا الجهاز.</p>',
+        f'<p class="foot">تتم المعالجة على هذا الجهاز فقط · {html.escape(status)}</p>',
         unsafe_allow_html=True,
     )
 

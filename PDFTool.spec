@@ -69,6 +69,7 @@ datas = [
     ("engine", "engine"),
     (".streamlit", ".streamlit"),
     ("packaging/icon.png", "packaging"),
+    ("packaging/logo.png", "packaging"),
     ("packaging/icon.ico", "packaging"),
     ("packaging/UPDATE.txt", "."),
     (str(VENDOR / "tessdata"), "tesseract/tessdata"),
