@@ -89,7 +89,7 @@ def _texts(value, out: list[str], depth: int = 0) -> None:
         return
     if is_dataclass(value):
         for spec in fields(value):
-            if spec.name in {"text", "rows", "blocks", "children", "lines", "tables", "items", "cells"}:
+            if spec.name in {"text", "rows", "blocks", "children", "lines", "tables", "items", "cells", "toc_page"}:
                 _texts(getattr(value, spec.name, None), out, depth + 1)
 
 

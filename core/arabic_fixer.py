@@ -173,6 +173,17 @@ def _split_wide_gaps(runs: list[tuple[bool, list[_Atom]]]) -> list[tuple[bool, l
         texts = ["".join(item.text for item in piece) for piece in pieces]
         latin = [bool(re.search(r"[A-Za-z]", text)) for text in texts]
         leader = any(_LEADER.search(text) for text in texts)
+        if leader and not all(latin):
+            # A contents line "title ....... 28": the dots and the page number
+            # were painted as one left-to-right run, so read as one they put
+            # the number before the dots ("title 28 ......"). In a
+            # right-to-left line the dots are their own piece, between the
+            # title and the number.
+            parts = _leader_parts(group)
+            if len(parts) > 1:
+                for part in parts:
+                    out.append((odd, part, True))
+                continue
         if len(pieces) == 1 or all(latin) or leader:
             # A contents line's dot leader keeps its page number beside it.
             out.append((odd, group, False))
@@ -180,6 +191,41 @@ def _split_wide_gaps(runs: list[tuple[bool, list[_Atom]]]) -> list[tuple[bool, l
         for piece in pieces:
             out.append((odd, piece, True))
     return out
+
+
+_LEADER_CHARS = set(".\u2026\u00b7_")
+
+
+def _leader_parts(group: list[_Atom]) -> list[list[_Atom]]:
+    """
+    A run cut where its dot leader starts and ends. Spaces stay with the
+    piece before them. Only a leader with a number or word beside it is cut.
+    """
+    parts: list[list[_Atom]] = []
+    kinds: list[bool] = []
+    for atom in group:
+        text = atom.text.strip()
+        if not text:
+            if parts:
+                parts[-1].append(atom)
+            else:
+                parts.append([atom])
+                kinds.append(False)
+            continue
+        dots = all(char in _LEADER_CHARS for char in text)
+        if parts and kinds[-1] == dots:
+            parts[-1].append(atom)
+        else:
+            parts.append([atom])
+            kinds.append(dots)
+    inked = [part for part in parts if any(atom.text.strip() for atom in part)]
+    leaders = [
+        part for part, dots in zip(parts, kinds)
+        if dots and len("".join(atom.text.strip() for atom in part)) >= 3
+    ]
+    if not leaders or len(inked) < 2:
+        return [group]
+    return parts
 
 
 def _standalone_text(text: str) -> str:

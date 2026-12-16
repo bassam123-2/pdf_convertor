@@ -712,6 +712,16 @@ def repaired_traces(page: fitz.Page, traces: list[dict]) -> list[dict]:
         if not glyphs or len(glyphs) >= 3:
             continue
         key = _key_name(_base(str(trace.get("font") or "")))
+        own, own_healthy = decided[index]
+        if own is not None and own_healthy:
+            agree, known = _agreement(own, trace)
+            if known and agree == known:
+                # A subset whose shapes say exactly what the trace stores
+                # ("28" drawn as 2 and 8) is its own. A long trace beside it
+                # on the line may be another subset of the same font, which
+                # numbers its glyphs differently: read with that one, a
+                # contents page's "28" became "3ء".
+                continue
         y = float(glyphs[0][2][1])
         x = float(glyphs[0][2][0])
         near = [a for a in anchors if a[0] == key and abs(a[1] - y) <= 2.0]

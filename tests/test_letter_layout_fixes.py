@@ -1,6 +1,6 @@
 """Small reading-order fixes found on a committee decision letter."""
 
-from core.arabic_fixer import _Atom, _ltr_in_rtl, _split_wide_gaps, _standalone_text, _unmirror_line
+from core.arabic_fixer import _Atom, _ltr_in_rtl, _rtl_from_visual, _split_wide_gaps, _standalone_text, _unmirror_line
 
 
 def _atom(text: str, x0: float, x1: float) -> _Atom:
@@ -29,13 +29,25 @@ def test_colon_and_date_far_apart_are_split():
     assert [alone for _, _, alone in pieces] == [True, True]
 
 
-def test_dot_leader_and_page_number_stay_together():
+def test_dot_leader_reads_between_title_and_page_number():
+    # A contents line painted "27 ........ تعريفات": the number and the dots
+    # are one left-to-right run. Read right to left, the dots come before the
+    # number, not after it ("تعريفات 27 ......" was written before).
     atoms = [_atom("2", 10, 15), _atom("7", 15, 20), _atom(" ", 20, 22)]
     atoms += [_atom(".", 40 + 3 * i, 43 + 3 * i) for i in range(20)]
     pieces = _split_wide_gaps([(False, atoms)])
-    assert len(pieces) == 1 and not pieces[0][2]
+    assert len(pieces) == 2 and all(alone for _, _, alone in pieces)
+    title = _Atom("تعريفات", 110, 0.0, 150, 10.0, 110, 8.0, 1, 10.0, False)
+    line = _rtl_from_visual(atoms + [title])
+    assert line.split() == ["تعريفات", "." * 20, "27"]
     leading = [_atom(" ", 5, 8)] + atoms
     assert _ltr_in_rtl(leading) == leading
+
+
+def test_numbers_with_a_point_are_not_cut():
+    atoms = [_atom(c, 10 + 5 * i, 15 + 5 * i) for i, c in enumerate("1.5")]
+    pieces = _split_wide_gaps([(False, atoms)])
+    assert len(pieces) == 1
 
 
 def test_space_on_the_right_of_a_number_reads_before_it():
