@@ -1,0 +1,43 @@
+"""Small reading-order fixes found on a committee decision letter."""
+
+from core.arabic_fixer import _Atom, _ltr_in_rtl, _split_wide_gaps, _standalone_text, _unmirror_line
+
+
+def _atom(text: str, x0: float, x1: float) -> _Atom:
+    return _Atom(text, x0, 0.0, x1, 10.0, x0, 8.0, 0, 10.0, False)
+
+
+def test_brackets_stored_as_seen_are_turned_round():
+    assert _unmirror_line("بعد الإطلاع على خطاب )المرفق(") == "بعد الإطلاع على خطاب (المرفق)"
+    assert _unmirror_line("قدره )90,000( تسعون") == "قدره (90,000) تسعون"
+
+
+def test_brackets_read_right_and_lone_list_brackets_stay():
+    assert _unmirror_line("قدره (90,000) تسعون") == "قدره (90,000) تسعون"
+    assert _unmirror_line("أ) البند الأول") == "أ) البند الأول"
+
+
+def test_list_number_on_the_right_reads_number_first():
+    assert _standalone_text("-1") == "1-"
+    assert _standalone_text(".2") == "2."
+    assert _standalone_text("2026/12/10") == "2026/12/10"
+
+
+def test_colon_and_date_far_apart_are_split():
+    atoms = [_atom(":", 10, 13)] + [_atom(c, 40 + 5 * i, 45 + 5 * i) for i, c in enumerate("2026")]
+    pieces = _split_wide_gaps([(False, atoms)])
+    assert [alone for _, _, alone in pieces] == [True, True]
+
+
+def test_dot_leader_and_page_number_stay_together():
+    atoms = [_atom("2", 10, 15), _atom("7", 15, 20), _atom(" ", 20, 22)]
+    atoms += [_atom(".", 40 + 3 * i, 43 + 3 * i) for i in range(20)]
+    pieces = _split_wide_gaps([(False, atoms)])
+    assert len(pieces) == 1 and not pieces[0][2]
+    leading = [_atom(" ", 5, 8)] + atoms
+    assert _ltr_in_rtl(leading) == leading
+
+
+def test_space_on_the_right_of_a_number_reads_before_it():
+    atoms = [_atom("2", 10, 15), _atom("0", 15, 20), _atom(" ", 20, 23)]
+    assert "".join(atom.text for atom in _ltr_in_rtl(atoms)) == " 20"

@@ -135,6 +135,61 @@ def _keep_visual_order(atoms: list[_Atom]) -> str:
     return "".join(atom.text for atom in ordered)
 
 
+_LEADER = re.compile(r"[.\u2026\u00b7_]{3,}")
+_LIST_MARK = re.compile(r"^\s*([-.)–])(\d{1,3})\s*$")
+
+
+def _split_wide_gaps(runs: list[tuple[bool, list[_Atom]]]) -> list[tuple[bool, list[_Atom], bool]]:
+    """
+    Cut a left-to-right run where a wide gap opens and one side holds no
+    English word: (odd, glyphs, standalone).
+
+    In "التاريخ : 2026/12/10" the colon and the date are both left to right,
+    but they stand apart on the page; read as one run the colon followed the
+    date. Each standalone piece keeps its own place in the right-to-left line.
+    """
+    out: list[tuple[bool, list[_Atom], bool]] = []
+    for odd, group in runs:
+        if not odd and _LIST_MARK.match("".join(atom.text for atom in group)):
+            # A list number set apart from its Arabic line by a tab.
+            out.append((odd, group, True))
+            continue
+        if odd or len(group) < 2:
+            out.append((odd, group, False))
+            continue
+        pieces: list[list[_Atom]] = [[group[0]]]
+        for atom in group[1:]:
+            last = pieces[-1][-1]
+            size = max(4.0, float(atom.size or 0) or 10.0)
+            inked = [item for item in pieces[-1] if item.text.strip()]
+            if (
+                atom.text.strip()
+                and inked
+                and atom.x0 - inked[-1].x1 > max(4.0, size * 0.6)
+            ):
+                pieces.append([atom])
+            else:
+                pieces[-1].append(atom)
+        texts = ["".join(item.text for item in piece) for piece in pieces]
+        latin = [bool(re.search(r"[A-Za-z]", text)) for text in texts]
+        leader = any(_LEADER.search(text) for text in texts)
+        if len(pieces) == 1 or all(latin) or leader:
+            # A contents line's dot leader keeps its page number beside it.
+            out.append((odd, group, False))
+            continue
+        for piece in pieces:
+            out.append((odd, piece, True))
+    return out
+
+
+def _standalone_text(text: str) -> str:
+    """A list number painted "-1" on the right of an Arabic line is read "1-"."""
+    found = _LIST_MARK.match(text)
+    if found:
+        return found.group(2) + found.group(1)
+    return text
+
+
 def _rtl_from_visual(atoms: list[_Atom]) -> str:
     """
     Turn one visual line into logical Unicode.
@@ -153,21 +208,63 @@ def _rtl_from_visual(atoms: list[_Atom]) -> str:
             runs[-1][1].append(atom)
         else:
             runs.append((odd, [atom]))
-    pieces: list[tuple[bool, str]] = []
-    for odd, group in runs:
-        sequence = list(reversed(group)) if odd else group
+    pieces: list[tuple[bool, str, bool]] = []
+    for odd, group, alone in _split_wide_gaps(runs):
+        sequence = list(reversed(group)) if odd else _ltr_in_rtl(list(group))
         text = "".join(atom.text for atom in sequence)
         if not odd:
             text = _unmirror_latin(text)
-        pieces.append((odd, text))
+        if alone:
+            text = _standalone_text(text)
+        pieces.append((odd, text, alone))
     groups: list[tuple[bool, list[str]]] = []
-    for odd, text in pieces:
-        if not odd and groups and groups[-1][0] is False:
+    previous_alone = False
+    for odd, text, alone in pieces:
+        if not odd and not alone and not previous_alone and groups and groups[-1][0] is False:
             groups[-1][1].append(text)
         else:
             groups.append((odd, [text]))
+        previous_alone = alone
     groups.reverse()
-    return "".join("".join(parts) for _odd, parts in groups)
+    return _spaced_join(["".join(parts) for _odd, parts in groups], [alone for *_rest, alone in pieces])
+
+
+def _ltr_in_rtl(sequence: list[_Atom]) -> list[_Atom]:
+    """
+    A left-to-right run inside a right-to-left line: a space glyph painted on
+    its right comes before it in reading order, one on its left after it.
+    "للعام 2026" was read "للعام2026 ". A word that carries its own space
+    (an OCR word) keeps it where it is.
+    """
+    start = 0
+    while start < len(sequence) and not sequence[start].text.strip():
+        start += 1
+    end = len(sequence)
+    while end > start and not sequence[end - 1].text.strip():
+        end -= 1
+    if start >= end or (start == 0 and end == len(sequence)):
+        return sequence
+    if _LEADER.search("".join(atom.text for atom in sequence)):
+        # A contents line's dot leader is laid out as drawn.
+        return sequence
+    return sequence[end:] + sequence[start:end] + sequence[:start]
+
+
+def _needs_space(before: str, after: str) -> bool:
+    """Two pieces read apart need a space where neither brings one."""
+    return bool(before) and bool(after) and not before[-1:].isspace() and not after[:1].isspace()
+
+
+def _spaced_join(parts: list[str], alone: list[bool]) -> str:
+    """Join the groups of a line; a space goes between pieces that stood apart."""
+    if not any(alone):
+        return "".join(parts)
+    text = ""
+    for part in parts:
+        if text and part and _needs_space(text, part):
+            text += " "
+        text += part
+    return text
 
 
 def _clone_atom(atom: _Atom) -> _Atom:
@@ -198,6 +295,7 @@ def _is_mark(text: str) -> bool:
 # Parentheses in an Arabic line are often painted mirrored: ")" on the left
 # of an English phrase and "(" on its right. Logical text opens on the left.
 _CLOSING_TO_OPEN = {")": "(", "]": "[", "}": "{"}
+_ARABIC_LETTER = re.compile("[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
 
 
 def _drop_covered_spaces(atoms: list[_Atom]) -> list[_Atom]:
@@ -216,9 +314,37 @@ def _drop_covered_spaces(atoms: list[_Atom]) -> list[_Atom]:
         if atom.x1 <= atom.x0:
             continue
         covered = False
+        center = (atom.x0 + atom.x1) / 2.0
+        # Near a letter's edge the space may be a real one that the font
+        # kerns into the next letter ("عضو اللجنة"): it is a duplicate only
+        # when the letters on both sides of that edge touch.
+        inset = min(0.4 * (atom.x1 - atom.x0), 1.0)
         for letter in letters:
-            center = (atom.x0 + atom.x1) / 2.0
-            if letter.x0 - 0.4 <= center <= letter.x1 + 0.4:
+            if not (letter.x0 - 0.4 <= center <= letter.x1 + 0.4):
+                continue
+            if not _ARABIC_LETTER.search(letter.text):
+                # Latin letters keep the old rule: a space over a letter is a duplicate.
+                covered = True
+                break
+            if letter.x0 + inset <= center <= letter.x1 - inset:
+                covered = True
+                break
+            edge = letter.x0 if center < (letter.x0 + letter.x1) / 2.0 else letter.x1
+            # Joined letters meet or overlap; a gap of even a few tenths
+            # of a point is the white of a word break.
+            if edge == letter.x0:
+                touching = any(
+                    other is not letter and edge - 0.1 <= other.x1 <= edge + 2.0 and other.x0 < edge
+                    and min(other.y1, letter.y1) - max(other.y0, letter.y0) > 0
+                    for other in letters
+                )
+            else:
+                touching = any(
+                    other is not letter and edge - 2.0 <= other.x0 <= edge + 0.1 and other.x1 > edge
+                    and min(other.y1, letter.y1) - max(other.y0, letter.y0) > 0
+                    for other in letters
+                )
+            if touching:
                 covered = True
                 break
         if not covered:
@@ -262,6 +388,41 @@ def _adopt_latin_brackets(atoms: list[_Atom]) -> list[_Atom]:
         if latin and nxt.level % 2 == 0:
             atom.level = nxt.level
     return ordered
+
+
+_SWAP_BRACKETS = str.maketrans("()[]{}", ")(][}{")
+
+
+def _brackets_reversed(text: str) -> bool:
+    """
+    True when a line's brackets close before they open: ")المرفق(".
+
+    Some PDF writers store the bracket a reader sees, not the one the text
+    means; turned into logical order, every pair then comes out backwards.
+    A line read right is never below zero open brackets.
+    """
+    depth = 0
+    seen = False
+    for char in text:
+        if char in "([{":
+            depth += 1
+            seen = True
+        elif char in ")]}":
+            depth -= 1
+            seen = True
+            if depth < 0:
+                return True
+    return False
+
+
+def _unmirror_line(text: str) -> str:
+    """Every bracket of a line whose pairs came out backwards, turned round."""
+    opens = sum(text.count(char) for char in "([{")
+    closes = sum(text.count(char) for char in ")]}")
+    # Only whole pairs: a lone ")" after a list letter (أ) stays as it is.
+    if opens == closes and _brackets_reversed(text) and not _brackets_reversed(text.translate(_SWAP_BRACKETS)):
+        return text.translate(_SWAP_BRACKETS)
+    return text
 
 
 def _unmirror_latin(text: str) -> str:
@@ -387,7 +548,7 @@ def _logical_text(atoms: list[_Atom]) -> str:
     if any(atom.level % 2 == 1 for atom in atoms):
         restored = plain_arabic(_rtl_from_visual(atoms))
         if restored:
-            return restored
+            return _unmirror_line(restored)
     return kept
 
 
@@ -426,29 +587,58 @@ def _logical_pieces(atoms: list[_Atom], ltr_base: bool = False) -> tuple[list[tu
             flat.extend((atom, atom.text) for atom in sequence)
         return flat, False
     pieces: list[tuple[bool, list[tuple[_Atom, str]]]] = []
-    for odd, group in runs:
+    alone_flags: list[bool] = []
+    for odd, group, alone in _split_wide_gaps(runs):
         sequence = list(reversed(group)) if odd else list(group)
+        if not odd:
+            sequence = _ltr_in_rtl(sequence)
         items = [(atom, atom.text) for atom in sequence]
-        if not odd and len(items) >= 2:
+        if alone:
             text = "".join(part for _atom, part in items)
-            first, last = items[0], items[-1]
-            mirrored = (
-                len(text) >= 2
-                and text[0] in _CLOSING_TO_OPEN
-                and text[-1] == _CLOSING_TO_OPEN[text[0]]
-            )
-            # ")Alkal, 2021(" is stored mirrored. The two brackets trade places.
-            if mirrored and len(first[1]) == 1 and len(last[1]) == 1:
-                items[0] = (first[0], last[1])
-                items[-1] = (last[0], first[1])
+            turned = _standalone_text(text)
+            if turned != text and len(items) == 2:
+                items = [(items[1][0], items[1][1]), (items[0][0], items[0][1])]
+            elif turned != text:
+                items = [(items[0][0], turned)] + [(atom, "") for atom, _part in items[1:]]
+            items = [("ALONE", "")] + items
+        if not odd and len(items) >= 2:
+            inked = [index for index, (_atom, part) in enumerate(items) if part.strip()]
+            if len(inked) >= 2:
+                head, tail = inked[0], inked[-1]
+                text = "".join(part for _atom, part in items[head : tail + 1])
+                first, last = items[head], items[tail]
+                mirrored = (
+                    len(text) >= 2
+                    and text[0] in _CLOSING_TO_OPEN
+                    and text[-1] == _CLOSING_TO_OPEN[text[0]]
+                )
+                # ")Alkal, 2021(" is stored mirrored. The two brackets trade places.
+                if mirrored and len(first[1]) == 1 and len(last[1]) == 1:
+                    items[head] = (first[0], last[1])
+                    items[tail] = (last[0], first[1])
         pieces.append((odd, items))
     groups: list[tuple[bool, list[list[tuple[_Atom, str]]]]] = []
+    previous_alone = False
     for odd, items in pieces:
-        if not odd and groups and groups[-1][0] is False:
+        alone = bool(items) and items[0][0] == "ALONE"
+        if alone:
+            items = items[1:]
+        if not odd and not alone and not previous_alone and groups and groups[-1][0] is False:
             groups[-1][1].append(items)
         else:
             groups.append((odd, [items]))
+        previous_alone = alone
     groups.reverse()
-    return [item for _odd, parts in groups for items in parts for item in items], True
+    flat = []
+    for _odd, parts in groups:
+        chunk = [item for items in parts for item in items]
+        if flat and chunk and _needs_space(flat[-1][1], chunk[0][1]):
+            atom = chunk[0][0]
+            chunk[0] = (atom, " " + chunk[0][1])
+        flat.extend(chunk)
+    joined = "".join(part for _atom, part in flat)
+    if _unmirror_line(joined) != joined:
+        flat = [(atom, part.translate(_SWAP_BRACKETS)) for atom, part in flat]
+    return flat, True
 
 

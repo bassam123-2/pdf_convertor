@@ -542,7 +542,12 @@ def _choose(maps: list[EmbeddedMap], trace: dict) -> tuple[EmbeddedMap | None, b
         scored.append((agree / known if known else 0.0, known, candidate))
     sound = [item for item in scored if item[1] >= 1 and item[0] >= 0.6]
     if sound:
-        return max(sound, key=lambda item: (item[0], item[1], _width_share(item[2], trace)))[2], True
+        # One glyph that agrees is weaker evidence than 24 of 25: the share
+        # is counted as if one more glyph agreed and one more did not.
+        return max(
+            sound,
+            key=lambda item: ((item[0] * item[1] + 1) / (item[1] + 2), item[1], _width_share(item[2], trace)),
+        )[2], True
     if not any(item[1] for item in scored):
         return None, True
     # The widths name one subset: take it, even if it knows only some glyphs.
@@ -552,6 +557,12 @@ def _choose(maps: list[EmbeddedMap], trace: dict) -> tuple[EmbeddedMap | None, b
     # Broken, or read with a font this page names twice but only one of whose
     # copies could be matched: the glyph widths must say which subset it is.
     readable = [candidate for candidate in maps if _covers(candidate, trace) >= 0.9]
+    # A subset whose copies of these glyphs are empty did not draw them: the
+    # page shows ink there. Another subset of the same font that has their
+    # shapes is the one.
+    inked = [candidate for candidate in readable if _inked(candidate, trace) >= 0.9]
+    if inked:
+        readable = inked
     if not readable:
         return None, True
     # Several subsets that read this trace the same way: any of them will do.
@@ -564,6 +575,14 @@ def _choose(maps: list[EmbeddedMap], trace: dict) -> tuple[EmbeddedMap | None, b
             return None, True  # the subsets disagree and the widths do not settle it
         chosen = fitting[0]
     return (chosen, False) if _evidence(chosen, trace) else (None, True)  # the subsets disagree and the widths do not settle it
+
+
+def _inked(candidate: EmbeddedMap, trace: dict) -> float:
+    """Share of the trace's drawn glyphs that have a shape (not a blank) in this subset."""
+    glyphs = [int(raw[1]) for raw in trace.get("chars") or [] if int(raw[1]) >= 0 and not chr(int(raw[0])).isspace()]
+    if not glyphs:
+        return 0.0
+    return sum(1 for gid in glyphs if (candidate.letters.get(gid) or "").strip()) / len(glyphs)
 
 
 def _covers(candidate: EmbeddedMap, trace: dict) -> float:

@@ -227,6 +227,11 @@ class TableBlock:
     grow: bool = False
     # The least height of each row, in points (a banner keeps its depth).
     min_heights: list[float] = field(default_factory=list)
+    # "rows": only a rule under each row, as the PDF draws a details block.
+    rule_edges: str = ""
+    # The colour and weight (pt) of the PDF's own rules; empty: the house style.
+    rule_color: str = ""
+    rule_weight: float = 0.0
 
 
 @dataclass
@@ -959,6 +964,37 @@ def _line_runs(line: list[_Atom], text: str) -> list[tuple[str, bool, bool, str]
     return [tuple(run) for run in runs]
 
 
+def _with_marks_on_letters(lines: list[list[_Atom]]) -> list[list[_Atom]]:
+    """
+    A "line" of only vowel marks (a tanween set high over its word) joins
+    the line of letters it sits on. Alone it read "ًً التوصية ...".
+    """
+    def marks_only(line: list[_Atom]) -> bool:
+        chars = [char for atom in line for char in atom.text]
+        return any(unicodedata.category(char) == "Mn" for char in chars) and all(
+            unicodedata.category(char) == "Mn" or char.isspace() for char in chars
+        )
+
+    letters = [line for line in lines if not marks_only(line)]
+    if not letters or len(letters) == len(lines):
+        return lines
+    for line in lines:
+        if not marks_only(line):
+            continue
+        for mark in line:
+            centre = (mark.x0 + mark.x1) / 2.0
+            middle = (mark.y0 + mark.y1) / 2.0
+            host = min(
+                letters,
+                key=lambda row: (
+                    0 if min(a.x0 for a in row) - 2 <= centre <= max(a.x1 for a in row) + 2 else 1,
+                    min(abs(middle - (a.y0 + a.y1) / 2.0) for a in row),
+                ),
+            )
+            host.append(mark)
+    return letters
+
+
 def _cell_runs(atoms: list[_Atom], box: tuple[float, float, float, float]) -> tuple[str, list[tuple[str, bool, bool, str]]]:
     """
     A cell's text and its styled runs; a run of "\n" is a line break.
@@ -967,7 +1003,7 @@ def _cell_runs(atoms: list[_Atom], box: tuple[float, float, float, float]) -> tu
     stops well short of the cell's right side, after a wide gap, or at a
     line that starts with a bullet or a dash.
     """
-    lines = _cluster_baselines(_atoms_in(atoms, box))
+    lines = _with_marks_on_letters(_cluster_baselines(_atoms_in(atoms, box)))
     width = max(1.0, box[2] - box[0])
     parts: list[str] = []
     runs: list[tuple[str, bool, bool, str]] = []
@@ -5078,6 +5114,25 @@ def _add_table(
         except KeyError:
             pass
     _set_table_borders(table, show=block.rules)
+    own_rules = getattr(block, "rule_color", "") or ""
+    if own_rules and block.rules:
+        # The PDF's own line colour and weight, not the house blue-grey.
+        for edge in table._tbl.tblPr.find(qn("w:tblBorders")):
+            edge.set(qn("w:color"), own_rules)
+            edge.set(qn("w:sz"), str(max(2, min(24, int(round((block.rule_weight or 0.5) * 8))))))
+    if getattr(block, "rule_edges", "") == "rows":
+        # A rule between the rows and under the last one; no column lines.
+        borders = table._tbl.tblPr.find(qn("w:tblBorders"))
+        for edge_name in ("w:insideH", "w:bottom"):
+            old_edge = borders.find(qn(edge_name))
+            new_edge = _border(edge_name, True)
+            new_edge.set(qn("w:color"), own_rules or "000000")
+            new_edge.set(qn("w:sz"), str(max(2, min(24, int(round((block.rule_weight or 0.5) * 8))))))
+            if old_edge is not None:
+                old_edge.addprevious(new_edge)
+                borders.remove(old_edge)
+            else:
+                borders.append(new_edge)
 
     # A definition pair is locked at 30/70. Any other grid keeps its own widths.
     defined = _definition_weights(rows, block.widths, columns)
@@ -5137,6 +5192,8 @@ def _add_table(
     # table continued from a picture can start with an ordinary data row.
     first = [(_clean_flow_text(cell) or "") for cell in rows[0]] if rows else []
     header_row = bool(first) and max((len(cell) for cell in first), default=0) <= 60
+    every = " ".join(str(cell or "") for row in rows for cell in row)
+    arabic_table = _arabic_count(every) > len(re.findall(r"[A-Za-z]", every))
     for row_index, row in enumerate(rows):
         # A row of long or several-line cells reads from the top, as printed.
         tall = any(len(text or "") > 90 or (text or "").count("\n") >= 2 for text in row)
@@ -5149,6 +5206,10 @@ def _add_table(
             # Each cell runs in the direction of its own letters: an English
             # cell starts at the left even in an Arabic document.
             latin_cell = len(re.findall(r"[A-Za-z]", text or "")) > _arabic_count(text or "") or not _arabic_count(text or "")
+            if latin_cell and arabic_table and not re.search(r"[A-Za-z]", text or ""):
+                # A date or a number in an Arabic table sits where the
+                # Arabic cells start: on the right.
+                latin_cell = False
             if text and latin_cell and _DIRECTION.get() != "rtl" or text and len(re.findall(r"[A-Za-z]", text)) > max(3, _arabic_count(text) * 3):
                 _set_paragraph_ltr(paragraph)
             else:
@@ -5208,7 +5269,7 @@ def _add_table(
                 if ink is not None:
                     for each in runs:
                         each.font.color.rgb = ink
-            elif row_index == 0 and header_row and block.rules and not colored:
+            elif row_index == 0 and header_row and block.rules and not colored and not own_rules:
                 _shade_header(cell)
         _lock_row(table.rows[row_index])
     if block.centered and not block.rules:
@@ -5884,8 +5945,20 @@ def _read_footer(page: fitz.Page) -> tuple[str, str, int | None, float]:
     number_atoms = _page_number_atoms(atoms)
     numbered = {id(atom) for atom in number_atoms}
     title_atoms = [atom for atom in atoms if id(atom) not in numbered]
-    line = _line_from_atoms(title_atoms) if any(atom.text.strip() for atom in title_atoms) else None
-    title = plain_arabic(line.text) if line is not None else ""
+    line = None
+    title = ""
+    if any(atom.text.strip() for atom in title_atoms):
+        # A footer of two lines (an address in Arabic, then in English) is
+        # read line by line. Read as one line, their letters were shuffled
+        # together by position.
+        rows = [row for row in _cluster_baselines(title_atoms) if any(atom.text.strip() for atom in row)]
+        lines = [found for found in (_line_from_atoms(row) for row in rows) if found is not None]
+        if len(lines) >= 2:
+            line = lines[0]
+            title = "\n".join(plain_arabic(found.text).strip() for found in lines if found.text.strip())
+        else:
+            line = _line_from_atoms(title_atoms)
+            title = plain_arabic(line.text) if line is not None else ""
     label = ""
     found = re.search(r"(?:^|\s)((?:ال)?صفح[ةه]|page)\s*$", title, flags=re.IGNORECASE)
     if found:
@@ -5898,6 +5971,22 @@ def _read_footer(page: fitz.Page) -> tuple[str, str, int | None, float]:
     top = min(atom.y0 for atom in anchors)
     gap = min(40.0, max(12.0, height - top))
     return title, label, number_value, gap
+
+
+def _footer_alignment(page: fitz.Page) -> str:
+    """"center" when the footer's lines sit in the middle of the sheet."""
+    height = float(page.rect.height)
+    width = float(page.rect.width)
+    atoms = [atom for atom in _atoms_on_page(page) if atom.y0 >= height * (1.0 - _FOOTER_ZONE) and atom.text.strip()]
+    rows = [row for row in _cluster_baselines(atoms) if row]
+    if not rows:
+        return ""
+    for row in rows:
+        left = min(atom.x0 for atom in row)
+        right = max(atom.x1 for atom in row)
+        if right - left < width * 0.3 or abs((left + right) / 2.0 - width / 2.0) > width * 0.06:
+            return ""
+    return "center"
 
 
 def _footer_rule(page: fitz.Page) -> bool:
@@ -5982,6 +6071,13 @@ class _PageChrome:
     footer_gap: float = 18.0
     footer_label: str = ""
     footer_rule: bool = False
+    # Full-width rules drawn under the header and over the footer, as
+    # (y, colour, thickness) from the top down. A letterhead's red and blue
+    # lines were dropped with the band they sit beside.
+    header_rules: list = field(default_factory=list)
+    footer_rules: list = field(default_factory=list)
+    # "center" when every footer line is centred on the sheet.
+    footer_align: str = ""
     insets: tuple[float, float, float, float] = (46.0, 56.0, 46.0, 42.0)
     majority: str = "rtl"
 
@@ -5991,6 +6087,61 @@ def _thin_rule_box(box: tuple[float, float, float, float], page_width: float) ->
     height = box[3] - box[1]
     width = box[2] - box[0]
     return height <= 2.8 and width >= page_width * 0.45
+
+
+def _edge_rules(page: fitz.Page, edge: str) -> list[tuple[float, str, float]]:
+    """
+    Thin lines that run across the sheet in the header or footer zone,
+    as (y, colour, thickness): a stroked line or a thin filled bar.
+    """
+    height = float(page.rect.height)
+    width = float(page.rect.width)
+    try:
+        from core.table_rebuild import visible_drawings
+
+        drawings = visible_drawings(page)
+    except Exception:
+        return []
+    found: list[tuple[float, str, float]] = []
+    for drawing in drawings:
+        rect = drawing.get("rect")
+        if rect is None:
+            continue
+        x0, y0, x1, y1 = max(0.0, float(rect.x0)), float(rect.y0), min(width, float(rect.x1)), float(rect.y1)
+        if x1 - x0 < width * 0.8 or y1 - y0 > 4.0:
+            continue
+        y = (y0 + y1) / 2.0
+        if edge == "top" and y > height * 0.16:
+            continue
+        if edge == "bottom" and y < height * 0.84:
+            continue
+        stroke = drawing.get("color") if drawing.get("type") in {"s", "fs"} else None
+        ink = stroke if stroke is not None else drawing.get("fill")
+        if ink is None or _near_white(ink):
+            continue
+        thickness = float(drawing.get("width") or 0.0) if stroke is not None else 0.0
+        thickness = max(0.5, min(4.0, thickness or (y1 - y0)))
+        colour = _hex_color(ink) or "000000"
+        if any(abs(y - other[0]) <= 1.0 for other in found):
+            continue
+        found.append((y, colour, thickness))
+    found.sort()
+    return found[:2]
+
+
+def _common_rules(per_page: list[list[tuple[float, str, float]]], threshold: int) -> list[tuple[float, str, float]]:
+    """The rules that recur at the same height and colour on enough pages."""
+    if not per_page:
+        return []
+    kept = []
+    for rule in per_page[0]:
+        count = sum(
+            1 for rules in per_page
+            if any(abs(other[0] - rule[0]) <= 3 and other[1] == rule[1] for other in rules)
+        )
+        if count >= threshold:
+            kept.append(rule)
+    return kept
 
 
 def _filled_band(page: fitz.Page, edge: str) -> tuple[float, float] | None:
@@ -6142,6 +6293,9 @@ def _read_chrome(document: fitz.Document, page_indexes: list[int] | None = None)
     header_keys: list[tuple[str, dict[str, str]]] = []
     footer_titles: list[tuple[str, str, str, int | None, float]] = []
     header_strips: list[tuple] = []
+    header_rules: list[list] = []
+    footer_rules: list[list] = []
+    footer_aligns: list[str] = []
     arabic_letters = 0
     latin_letters = 0
     pages_by_index = {index: page for index, page, _atoms in samples}
@@ -6171,6 +6325,9 @@ def _read_chrome(document: fitz.Document, page_indexes: list[int] | None = None)
         strip = _header_strip(page)
         if strip is not None and strip[1] >= 8:
             header_strips.append(strip)
+        header_rules.append(_edge_rules(page, "top"))
+        footer_rules.append(_edge_rules(page, "bottom"))
+        footer_aligns.append(_footer_alignment(page))
         if _footer_rule(page):
             chrome.footer_rule = True
         if number_value is not None:
@@ -6252,6 +6409,16 @@ def _read_chrome(document: fitz.Document, page_indexes: list[int] | None = None)
             break
     if inset_rows:
         chrome.insets = tuple(sorted(column)[len(column) // 2] for column in zip(*inset_rows))  # type: ignore[assignment]
+    chrome.header_rules = _common_rules(header_rules, threshold)
+    if chrome.header_png and chrome.header_rules:
+        # Only the rules under the header band: one drawn inside it is in its picture.
+        bottom = chrome.header_top + chrome.header_band
+        chrome.header_rules = [rule for rule in chrome.header_rules if rule[0] > bottom]
+    if not chrome.footer_png:
+        title = chrome.footer.get("right") or ""
+        chrome.footer_rules = _common_rules(footer_rules, threshold)
+        if title and footer_aligns.count("center") >= threshold:
+            chrome.footer_align = "center"
     return chrome
 
 
@@ -6353,6 +6520,62 @@ def _clear_paragraph_borders(paragraph) -> None:
     properties.append(borders)
 
 
+def _rule_paragraph(paragraph, rules: list, section) -> None:
+    """
+    Draw one or two full-width rules as the borders of an empty paragraph.
+
+    The paragraph reaches out over the side margins, so the lines run across
+    the sheet as they do in the PDF; two lines keep the gap between them.
+    """
+    if not rules:
+        return
+    properties = paragraph._p.get_or_add_pPr()
+    existing = properties.find(qn("w:pBdr"))
+    if existing is not None:
+        properties.remove(existing)
+    borders = OxmlElement("w:pBdr")
+    edges = [("w:top", rules[0])]
+    if len(rules) >= 2:
+        edges.append(("w:bottom", rules[1]))
+    for name, (_y, colour, thickness) in edges:
+        node = OxmlElement(name)
+        node.set(qn("w:val"), "single")
+        node.set(qn("w:sz"), str(max(2, min(96, int(round(thickness * 8))))))
+        node.set(qn("w:space"), "0")
+        node.set(qn("w:color"), colour or "000000")
+        borders.append(node)
+    properties.append(borders)
+    gap = (rules[1][0] - rules[0][0]) if len(rules) >= 2 else 1.0
+    line = max(1.0, gap - sum(rule[2] for rule in rules[:2]))
+    spacing = properties.find(qn("w:spacing"))
+    if spacing is None:
+        spacing = OxmlElement("w:spacing")
+        properties.append(spacing)
+    spacing.set(qn("w:before"), "0")
+    spacing.set(qn("w:after"), "0")
+    spacing.set(qn("w:line"), str(int(round(line * 20))))
+    spacing.set(qn("w:lineRule"), "exact")
+    indent = properties.find(qn("w:ind"))
+    if indent is None:
+        indent = OxmlElement("w:ind")
+        properties.append(indent)
+    left = int(section.left_margin or 0) // 635
+    right = int(section.right_margin or 0) // 635
+    indent.set(qn("w:left"), str(-left))
+    indent.set(qn("w:right"), str(-right))
+    indent.set(qn("w:start"), str(-left))
+    indent.set(qn("w:end"), str(-right))
+    # The empty paragraph's mark is tiny, so the rules keep their gap.
+    mark = properties.find(qn("w:rPr"))
+    if mark is None:
+        mark = OxmlElement("w:rPr")
+        properties.append(mark)
+    for tag in ("w:sz", "w:szCs"):
+        size = OxmlElement(tag)
+        size.set(qn("w:val"), "2")
+        mark.append(size)
+
+
 def _fill_header(section, chrome: _PageChrome, content_width_emu: int, _page_width_pt: float) -> None:
     """Place the header band across the full printable width, at its own ratio."""
     header = section.header
@@ -6375,6 +6598,8 @@ def _fill_header(section, chrome: _PageChrome, content_width_emu: int, _page_wid
         if display_w >= 16 and display_h >= 8:
             paragraph.add_run().add_picture(BytesIO(chrome.header_png), width=Emu(int(display_w * 12700)))
         # The strip already contains the title. A second row would draw a gap under it.
+        if chrome.header_rules:
+            _rule_paragraph(header.add_paragraph(), chrome.header_rules, section)
         return
     _reserve_height(paragraph, 0.0, 1.0)
     if has_text:
@@ -6477,9 +6702,40 @@ def _fill_footer(section, chrome: _PageChrome, content_width_emu: int) -> None:
     spacing.set(qn("w:after"), "0")
     spacing.set(qn("w:line"), "220")
     spacing.set(qn("w:lineRule"), "exact")
-    if title:
+    lines = [line.strip() for line in title.split("\n") if line.strip()] if title else []
+    if chrome.footer_rules:
+        rules = OxmlElement("w:p")
+        paragraph._p.addprevious(rules)
+        from docx.text.paragraph import Paragraph
+
+        _rule_paragraph(Paragraph(rules, footer), chrome.footer_rules, section)
+    if lines:
+        title = lines[0]
+        if rtl_footer and text_direction(title) != "rtl":
+            _set_paragraph_ltr(paragraph)
         run = paragraph.add_run(title)
         _set_run_font(run, 8.0, False, title)
+    if chrome.footer_align == "center":
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    previous = paragraph
+    for extra in lines[1:]:
+        # The footer's further lines, each its own paragraph under the first.
+        node = OxmlElement("w:p")
+        previous._p.addnext(node)
+        from docx.text.paragraph import Paragraph
+
+        line_paragraph = Paragraph(node, footer)
+        if text_direction(extra) == "rtl":
+            _set_paragraph_rtl(line_paragraph, extra)
+        else:
+            _set_paragraph_ltr(line_paragraph)
+        if chrome.footer_align == "center":
+            line_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        line_paragraph.paragraph_format.space_before = Pt(0)
+        line_paragraph.paragraph_format.space_after = Pt(0)
+        line_paragraph.paragraph_format.line_spacing = Pt(11)
+        _set_run_font(line_paragraph.add_run(extra), 8.0, False, extra)
+        previous = line_paragraph
     if has_page or chrome.footer_label:
         if title:
             paragraph.add_run("\t")
@@ -6555,7 +6811,11 @@ def _apply_page_setup(
             footer_h = layout_w * (chrome.footer_band / chrome.footer_width)
             bottom = max(bottom, footer_pad + min(footer_h, 36.0))
         elif has_footer:
-            bottom = max(bottom, footer_pad + 12.0)
+            lines = max(1, len([line for line in (chrome.footer.get("right") or "").split("\n") if line.strip()]))
+            ruled = 8.0 if chrome.footer_rules else 0.0
+            bottom = max(bottom, footer_pad + 12.0 * lines + ruled)
+        if has_header and chrome.header_rules:
+            top += 8.0
         # Keep a readable frame if the measured padding would swallow the page.
         if page_width - left - right < 280:
             overflow = 280 - (page_width - left - right)
@@ -7756,11 +8016,49 @@ def _frame_for(record: WordPage, options: WordOptions):
         return record.blocks, record.width, record.height, (record.width, record.height)
     if abs(record.width - _A4_WIDTH) <= 4 and abs(record.height - _A4_HEIGHT) <= 4:
         return record.blocks, _A4_WIDTH, _A4_HEIGHT, (_A4_WIDTH, _A4_HEIGHT)
+    scale, offset_x, offset_y = _frame_scale(record, options)
+    blocks = _scaled_blocks(record.blocks, scale, offset_x, offset_y)
+    return blocks, _A4_WIDTH, _A4_HEIGHT, (_A4_WIDTH, _A4_HEIGHT)
+
+
+def _without_footer_copies(blocks: list, chrome: _PageChrome, frame_height: float) -> list:
+    """
+    Leave out body lines at the foot of the page that the Word footer
+    already prints, so the address is not written twice.
+    """
+    from difflib import SequenceMatcher
+
+    def letters(text: str) -> str:
+        # The body and the footer read the same line a little differently
+        # (where a number or a colon lands): only letters and digits count.
+        return re.sub(r"[\W_]+", "", plain_arabic(text or ""))
+
+    title = chrome.footer.get("right") or ""
+    keys = [letters(line) for line in title.split("\n")]
+    keys = [key for key in keys if len(key) >= 6]
+    if not keys:
+        return blocks
+    kept = []
+    for block in blocks:
+        if isinstance(block, TextBlock) and block.bbox[1] >= frame_height * 0.84:
+            own = letters(block.text)
+            if own and any(
+                SequenceMatcher(None, "".join(sorted(own)), "".join(sorted(key))).ratio() >= 0.85
+                for key in keys
+            ):
+                continue
+        kept.append(block)
+    return kept
+
+
+def _frame_scale(record: WordPage, options: WordOptions) -> tuple[float, float, float]:
+    """How _frame_for moves a PDF point onto the Word page: (scale, x offset, y offset)."""
+    if not options.fit_a4 or (abs(record.width - _A4_WIDTH) <= 4 and abs(record.height - _A4_HEIGHT) <= 4):
+        return 1.0, 0.0, 0.0
     scale = min(_A4_WIDTH / max(record.width, 1.0), _A4_HEIGHT / max(record.height, 1.0))
     offset_x = (_A4_WIDTH - record.width * scale) / 2.0
     offset_y = (_A4_HEIGHT - record.height * scale) / 2.0
-    blocks = _scaled_blocks(record.blocks, scale, offset_x, offset_y)
-    return blocks, _A4_WIDTH, _A4_HEIGHT, (_A4_WIDTH, _A4_HEIGHT)
+    return scale, offset_x, offset_y
 
 
 def write_word_build(build: WordBuild, docx_path: str | Path) -> dict:
@@ -7933,6 +8231,8 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
             else:
                 _add_page_break(word)
             signature = sign
+            if footer_on:
+                blocks = _without_footer_copies(blocks, build.chrome, frame_h)
             if getattr(build.options, "flow", True) and not getattr(record, "frames", False):
                 from core.flow_layout import write_flow_page
 
@@ -7940,6 +8240,10 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
                 header_top = 0.0
                 if header_on and build.chrome.header_png and build.chrome.header_band > 0:
                     header_top = float(build.chrome.header_top) + float(build.chrome.header_band)
+                    # The blocks were moved onto the Word page (a Letter
+                    # page onto A4): the header's bottom moves with them.
+                    scale, _offset_x, offset_y = _frame_scale(record, options)
+                    header_top = header_top * scale + offset_y
                 write_flow_page(word, blocks, frame_w, frame_h, counts, header_bottom=header_top)
             else:
                 _write_page(word, blocks, frame_w, frame_h, counts)

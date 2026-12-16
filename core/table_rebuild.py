@@ -83,6 +83,9 @@ class RebuiltTable:
     centered: bool = False
     # {(row, column): (horizontal, vertical)} as the printed cell sets its text.
     aligns: dict = field(default_factory=dict)
+    # "rows": only a rule under each row is drawn (a details block of
+    # label : value pairs), not a full grid.
+    rule_edges: str = ""
 
 
 def table_columns_too_narrow(table: RebuiltTable) -> bool:
@@ -220,6 +223,11 @@ def classify_regions(page: fitz.Page) -> list[ImageRegion]:
         inside = sum(1 for box in atoms if _center_inside(box, bbox))
         if inside >= 3:
             ruled.append(ImageRegion("rule_table", bbox, f"drawn borders close {len(rows_y) - 1} rows"))
+    for columns, rows_y, _cells in segment_grids(page):
+        bbox = (columns[0], rows_y[0], columns[-1], rows_y[-1])
+        if any(_overlap_ratio(bbox, r.bbox) > 0.3 for r in ruled):
+            continue
+        ruled.append(ImageRegion("rule_table", bbox, f"a rule under each of {len(rows_y) - 1} rows"))
     regions.extend(ruled)
 
     def _over_rules(bbox) -> bool:
@@ -472,10 +480,28 @@ def cell_pictures(page: fitz.Page, columns: list[float], rows_y: list[float], ce
                 continue
             for first, last in row:
                 left, right = columns[first], columns[last + 1]
-                if left <= cx <= right and x0 >= left - 3 and x1 <= right + 3 and y0 >= rows_y[r] - 3 and y1 <= rows_y[r + 1] + 3:
-                    data = _image_bytes(page, xref)
-                    if data:
-                        found.append((r, first, data, x1 - x0, y1 - y0))
+                if not left <= cx <= right:
+                    continue
+                # A signature or a stamp is often signed across the cell's
+                # rules. It belongs to the cell its middle is in, as long as
+                # most of it is in that cell.
+                top, bottom = rows_y[r], rows_y[r + 1]
+                shared = max(0.0, min(x1, right) - max(x0, left)) * max(0.0, min(y1, bottom) - max(y0, top))
+                if shared < (x1 - x0) * (y1 - y0) * 0.4:
+                    continue
+                data = _image_bytes(page, xref)
+                if not data:
+                    continue
+                width, height = x1 - x0, y1 - y0
+                # The row grows to hold it, but not to twice its height:
+                # an overhanging signature is shown a little smaller.
+                limit = max(12.0, (bottom - top) * 1.5)
+                if height > limit:
+                    width, height = width * limit / height, limit
+                limit = max(12.0, right - left - 4.0)
+                if width > limit:
+                    width, height = limit, height * limit / width
+                found.append((r, first, data, width, height))
     return found
 
 
@@ -604,11 +630,13 @@ def _rebuild_rules(page: fitz.Page, region: ImageRegion) -> RebuiltTable | None:
         atoms = page_reading(page).letters
     except Exception:
         return None
-    for columns, rows_y, cells in rule_grids(page):
+    row_ruled = region.reason.startswith("a rule under each")
+    for columns, rows_y, cells in (segment_grids(page) if row_ruled else rule_grids(page)):
         bbox = (columns[0], rows_y[0], columns[-1], rows_y[-1])
         if _overlap_ratio(bbox, region.bbox) < 0.8:
             continue
-        cells = [split_open_spans(row, columns, rows_y[r], rows_y[r + 1], atoms) for r, row in enumerate(cells)]
+        if not row_ruled:
+            cells = [split_open_spans(row, columns, rows_y[r], rows_y[r + 1], atoms) for r, row in enumerate(cells)]
         paints = _drawing_paints(page)
         count = len(columns) - 1
         rows: list[list[str]] = []
@@ -629,24 +657,57 @@ def _rebuild_rules(page: fitz.Page, region: ImageRegion) -> RebuiltTable | None:
                     colours[k] = colour
             rows.append(texts)
             fills.append(colours)
+        widths = [columns[k + 1] - columns[k] for k in range(count)]
+        if row_ruled:
+            widths = _room_for_labels(rows, widths, atoms, columns, rows_y)
         table = RebuiltTable(
             kind="vector",
             bbox=bbox,
             rows=rows,
             fills=fills,
-            widths=[columns[k + 1] - columns[k] for k in range(count)],
+            widths=widths,
             heights=[rows_y[k + 1] - rows_y[k] for k in range(len(rows_y) - 1)],
             confidences=[[100.0] * count for _ in rows],
-            rules=True,
+            rules=not row_ruled,
             rtl=_page_rtl(page),
             notes=[f"ruled table: {region.reason}"],
             spans=[list(row) for row in cells],
             images=cell_pictures(page, columns, rows_y, cells),
             styles=styles,
             aligns=aligns,
+            rule_edges="rows" if row_ruled else "",
         )
         return table
     return None
+
+
+def _room_for_labels(rows: list[list[str]], widths: list[float], atoms: list, columns: list[float], rows_y: list[float]) -> list[float]:
+    """
+    Widen the narrow columns of a details block so each short label keeps
+    to one line in Word, whose font runs wider than the PDF's; the room is
+    taken from the widest column. "الموضوع" broke into "الموضو / ع".
+    """
+    sizes = sorted(float(getattr(a, "size", 0) or 0) for a in atoms if columns[0] <= (a.x0 + a.x1) / 2 <= columns[-1] and rows_y[0] <= (a.y0 + a.y1) / 2 <= rows_y[-1])
+    size = sizes[len(sizes) // 2] if sizes else 11.0
+    widths = list(widths)
+    need = list(widths)
+    for k in range(len(widths)):
+        for row in rows:
+            text = (row[k] if k < len(row) else "") or ""
+            # Only a single word: Word breaks it inside the word. Several
+            # words wrap at their spaces, as they may.
+            if not text.strip() or len(text.split()) > 1:
+                continue
+            need[k] = max(need[k], len(text.strip()) * size * 0.5 + 8.0)
+    extra = sum(max(0.0, n - w) for n, w in zip(need, widths))
+    if extra <= 0:
+        return widths
+    widest = max(range(len(widths)), key=lambda k: widths[k])
+    if widths[widest] - extra < widths[widest] * 0.75:
+        return widths
+    widths = [max(w, n) if k != widest else w for k, (w, n) in enumerate(zip(widths, need))]
+    widths[widest] -= extra
+    return widths
 
 
 def _filled_boxes(page: fitz.Page) -> list[tuple[fitz.Rect, tuple]]:
@@ -1419,6 +1480,85 @@ def _row_rule_beside_cells(line: tuple, frame: tuple, fill_edges: list) -> bool:
         if abs(edge_y - y) <= 4 and min(right, gap[1]) - max(left, gap[0]) >= (gap[1] - gap[0]) * 0.6:
             return True
     return False
+
+
+def segment_grids(page: fitz.Page) -> list[tuple[list[float], list[float], list[list[tuple[int, int]]]]]:
+    """
+    Tables drawn with a rule under each row and no column lines.
+
+    Word draws each cell's bottom border as its own piece, with a tiny piece
+    at every cell corner. Two or more such rules that break at the same
+    places are the rows of one table, and the breaks are its column edges
+    ("التاريخ : ... الاجتماع : ..." above a rule, "الموضوع : ..." under it).
+    The first row has no rule over it: it starts where its own text starts.
+    """
+    pieces: dict[float, list[tuple[float, float]]] = {}
+    for drawing in visible_drawings(page):
+        rect = drawing.get("rect")
+        if rect is None or float(rect.height) > 1.6 or float(rect.width) <= 0:
+            continue
+        ink = drawing.get("fill") if drawing.get("fill") is not None else drawing.get("color")
+        if ink is None or min(float(v) for v in list(ink)[:3]) > 0.75:
+            continue
+        y = round((float(rect.y0) + float(rect.y1)) / 2.0, 1)
+        key = next((k for k in pieces if abs(k - y) <= 0.4), y)
+        pieces.setdefault(key, []).append((float(rect.x0), float(rect.x1)))
+    rules: list[tuple[float, list[float]]] = []
+    for y, spans in pieces.items():
+        spans.sort()
+        chain = [spans[0]]
+        for span in spans[1:]:
+            if span[0] - chain[-1][1] <= 0.6:
+                chain.append(span)
+            elif len(chain) < 3:
+                chain = [span]
+        if len(chain) < 3 or chain[-1][1] - chain[0][0] < 150:
+            continue
+        corners = [(a + b) / 2.0 for a, b in chain[1:-1] if b - a <= 1.2]
+        if not corners:
+            corners = [a for a, _b in chain[1:]]
+        edges = [chain[0][0]] + corners + [chain[-1][1]]
+        if len(edges) >= 3:
+            rules.append((y, edges))
+    rules.sort()
+    grids = []
+    used: set[int] = set()
+    try:
+        from core.faithful import page_reading
+
+        letters = [a for a in page_reading(page).letters if a.text.strip()]
+    except Exception:
+        letters = []
+    for i, (y, edges) in enumerate(rules):
+        if i in used:
+            continue
+        run = [(y, edges)]
+        for j in range(i + 1, len(rules)):
+            other_y, other = rules[j]
+            if len(other) == len(edges) and all(abs(a - b) <= 1.0 for a, b in zip(other, edges)) and other_y - run[-1][0] <= 80:
+                run.append((other_y, other))
+                used.add(j)
+        if len(run) < 2:
+            continue
+        # The first row: the text just over the first rule, inside the table.
+        first = run[0][0]
+        over = [a for a in letters if edges[0] <= (a.x0 + a.x1) / 2 <= edges[-1] and first - 22 <= a.y0 and a.y1 <= first + 1]
+        rows_y = [min(a.y0 for a in over) - 1.5] if over else []
+        rows_y += [rule_y for rule_y, _edges in run]
+        # Every row holds text in two cells or more, or this is not a table.
+        rows_ok = 0
+        for top, bottom in zip(rows_y, rows_y[1:]):
+            filled = {
+                k for k in range(len(edges) - 1)
+                for a in letters
+                if edges[k] <= (a.x0 + a.x1) / 2 <= edges[k + 1] and top <= (a.y0 + a.y1) / 2 <= bottom
+            }
+            rows_ok += len(filled) >= 2
+        if len(rows_y) < 3 or rows_ok < len(rows_y) - 1:
+            continue
+        cells = [[(k, k) for k in range(len(edges) - 1)] for _ in range(len(rows_y) - 1)]
+        grids.append((list(edges), rows_y, cells))
+    return grids
 
 
 def rule_grids(page: fitz.Page) -> list[tuple[list[float], list[float], list[list[tuple[int, int]]]]]:

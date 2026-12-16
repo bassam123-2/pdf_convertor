@@ -24,6 +24,7 @@ page was read into and the size of the sheet.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
@@ -424,6 +425,46 @@ def write_flow_page(document, blocks: list, page_width: float, page_height: floa
         counts["column_tables"] = counts.get("column_tables", 0) + 1
 
 
+def _rule_ink(page, box) -> tuple[str, float]:
+    """
+    The colour and weight of the thin lines a table is drawn with, as six
+    hex digits and points; ("", 0) when the table has no such lines.
+    """
+    from collections import Counter
+
+    try:
+        from core.table_rebuild import visible_drawings
+
+        drawings = visible_drawings(page)
+    except Exception:
+        return "", 0.0
+    inks: Counter = Counter()
+    weights: list[float] = []
+    for drawing in drawings:
+        rect = drawing.get("rect")
+        if rect is None:
+            continue
+        if not (box[0] - 3 <= float(rect.x0) and float(rect.x1) <= box[2] + 3 and box[1] - 3 <= float(rect.y0) and float(rect.y1) <= box[3] + 3):
+            continue
+        thin = min(float(rect.width), float(rect.height))
+        if drawing.get("type") == "f" and drawing.get("fill") is not None and thin <= 2.0:
+            ink, weight = drawing.get("fill"), thin
+        elif drawing.get("color") is not None and drawing.get("type") in {"s", "fs"}:
+            ink, weight = drawing.get("color"), float(drawing.get("width") or 0.5)
+        else:
+            continue
+        try:
+            colour = "".join(f"{int(round(float(v) * 255)):02X}" for v in list(ink)[:3])
+        except (TypeError, ValueError):
+            continue
+        inks[colour] += 1
+        weights.append(weight)
+    if not inks:
+        return "", 0.0
+    weights.sort()
+    return inks.most_common(1)[0][0], max(0.25, min(3.0, weights[len(weights) // 2]))
+
+
 def blocks_from_faithful(page, payload) -> list:
     """
     Paragraph, table and picture blocks from a faithful page reading.
@@ -467,6 +508,9 @@ def blocks_from_faithful(page, payload) -> list:
             centered=bool(getattr(table, "centered", False)),
             aligns=dict(getattr(table, "aligns", None) or {}),
         )
+        block.rule_edges = getattr(table, "rule_edges", "") or ""
+        if getattr(table, "kind", "") == "vector" and block.rules or block.rule_edges:
+            block.rule_color, block.rule_weight = _rule_ink(page, box)
         if sizes:
             # The cells' own type size (the writer starts from 11 pt), set
             # smaller when the output font is wider than the PDF's.
@@ -484,6 +528,9 @@ def blocks_from_faithful(page, payload) -> list:
 
     for line in payload.lines:
         if not (line.text or "").strip() or inside_table(line):
+            continue
+        if all(unicodedata.category(char) == "Mn" or char.isspace() for char in line.text):
+            # A lone tanween Word set apart from its word is not a line.
             continue
         chunks = [c for c in (line.chunks or []) if (c.text or "").strip()]
         weight = sum(len(c.text) for c in chunks) or 1
