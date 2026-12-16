@@ -10,7 +10,7 @@
 
 #define AppName "PDF Converter"
 #ifndef AppVersion
-  #define AppVersion "1.3.1"
+  #define AppVersion "1.3.2"
 #endif
 #define AppPublisher "PDF Converter"
 #define AppExe "PDF Converter.exe"
