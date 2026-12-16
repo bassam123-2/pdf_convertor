@@ -942,7 +942,7 @@ def _run_excel(uploaded, password: str, strict: bool = True, direction: str = "a
         "figures": len(state.get("figures") or []),
     }
     if _restore_review_session(state):
-        st.toast("تم استئناف جلسة المراجعة")
+        st.toast(_t("تم استئناف جلسة المراجعة", "Review session resumed"))
     st.session_state[_EXCEL_RESULT] = state
     st.toast(_t("تم إنشاء ملف إكسل", "Excel file ready"))
 
@@ -953,6 +953,7 @@ _EXCEL_MODES = (
     ("words", "إحداثيات الكلمات"),
     ("ocr", "مسح ضوئي"),
 )
+_EXCEL_MODES_EN = {"auto": "Auto", "grid": "Ruled grid", "words": "Word positions", "ocr": "Scan"}
 
 
 def _extraction_modes_guide() -> None:
@@ -1142,41 +1143,41 @@ def _rescan_excel_rows(result: dict, page: int, mode: str, start: int, end: int)
 
 def _excel_row_tools(token: str, row_count: int, pdf_ready: bool, strict: bool = False):
     """Row span inputs and the quick actions for the selected page."""
-    st.markdown('<div class="section-label">صف أو نطاق داخل الصفحة</div>', unsafe_allow_html=True)
-    st.caption("الرقم 1 هو أول صف ظاهر في هذه الصفحة. النطاق يشمل البداية والنهاية.")
+    st.markdown(f'<div class="section-label">{_t("صف أو نطاق داخل الصفحة", "A row or range on the page")}</div>', unsafe_allow_html=True)
+    st.caption(_t("الرقم 1 هو أول صف ظاهر في هذه الصفحة. النطاق يشمل البداية والنهاية.", "Row 1 is the first row shown on this page. The range includes both ends."))
     start_box, end_box = st.columns(2)
     start_key = f"excel_row_start_{token}"
     end_key = f"excel_row_end_{token}"
     start_cap = max(row_count, int(st.session_state.get(start_key, 1) or 1))
     end_cap = max(row_count, int(st.session_state.get(end_key, 1) or 1))
     with start_box:
-        start = st.number_input("من صف", min_value=1, max_value=start_cap, value=1, step=1, key=start_key)
+        start = st.number_input(_t("من صف", "From row"), min_value=1, max_value=start_cap, value=1, step=1, key=start_key)
     with end_box:
-        end = st.number_input("إلى صف", min_value=1, max_value=end_cap, value=1, step=1, key=end_key)
+        end = st.number_input(_t("إلى صف", "To row"), min_value=1, max_value=end_cap, value=1, step=1, key=end_key)
     band_col, date_col, fill_col = st.columns(3)
     merge_col, drop_col, _spare = st.columns(3)
     with band_col:
         band = st.button(
-            "إعادة قراءة النطاق",
+            _t("إعادة قراءة النطاق", "Re-read the range"),
             key="excel_rescan_rows",
             width="stretch",
             disabled=not pdf_ready,
-            help="يعيد استخراج الشريط الرأسي لهذه الصفوف بالوضع المختار.",
+            help=_t("يعيد استخراج الشريط الرأسي لهذه الصفوف بالوضع المختار.", "Reads the band of these rows again with the chosen mode."),
         )
     with date_col:
-        fix_dates = st.button("تصحيح التواريخ", key="excel_fix_dates", width="stretch")
+        fix_dates = st.button(_t("تصحيح التواريخ", "Fix dates"), key="excel_fix_dates", width="stretch")
     with fill_col:
         fill_above = st.button(
-            "ملء الفراغ من الأعلى",
+            _t("ملء الفراغ من الأعلى", "Fill blanks from above"),
             key="excel_fill_above",
             width="stretch",
             disabled=strict,
-            help="ينسخ اللون أو الصنع أو السنة من الصف الأعلى داخل هذه الصفحة. يتوقف عندما يكون «بدون تخمين» مفعّلاً.",
+            help=_t("ينسخ اللون أو الصنع أو السنة من الصف الأعلى داخل هذه الصفحة. يتوقف عندما يكون «بدون تخمين» مفعّلاً.", "Copies the colour, make or year from the row above on this page. Off while \"No guessing\" is on."),
         )
     with merge_col:
-        merge_rows = st.button("دمج في الصف الأعلى", key="excel_merge_rows", width="stretch")
+        merge_rows = st.button(_t("دمج في الصف الأعلى", "Merge into the row above"), key="excel_merge_rows", width="stretch")
     with drop_col:
-        drop_rows = st.button("حذف النطاق", key="excel_drop_rows", width="stretch")
+        drop_rows = st.button(_t("حذف النطاق", "Delete the range"), key="excel_drop_rows", width="stretch")
     return start, end, band, fix_dates, fill_above, merge_rows, drop_rows
 
 
@@ -1313,7 +1314,7 @@ def _mark_action(result: dict, started: float, edits: list[tuple[int, int, str]]
     recent.append(elapsed)
     result["action_ms"] = recent[-12:]
     if elapsed >= 300:
-        result["done_note"] = f"تم ✓ ({max(1, round(elapsed / 1000))} ث)"
+        result["done_note"] = _t(f"تم ✓ ({max(1, round(elapsed / 1000))} ث)", f"Done ✓ ({max(1, round(elapsed / 1000))} s)")
 
 
 def _notes_column(columns: list[str]) -> int | None:
@@ -1514,6 +1515,113 @@ _FIELD_LABELS = {
     "purpose": "غرض الترخيص",
     "admin": "رقم إداري",
 }
+_FIELD_LABELS_EN = {
+    "plate": "Plate number",
+    "make": "Make",
+    "year": "Year",
+    "color": "Colour",
+    "date": "Insurance expiry",
+    "purpose": "Licence purpose",
+    "admin": "Admin number",
+}
+
+
+def _field_label(field: object) -> str:
+    """A field's name on screen. The workbook and its audit keep the Arabic names."""
+    names = _FIELD_LABELS_EN if _en() else _FIELD_LABELS
+    return names.get(field, field)
+
+
+# Column headings of the review tables: the frames keep their Arabic keys,
+# only the heading shown changes.
+_COLUMN_EN = {
+    "تحديد": "Select", "الصفحة": "Page", "اللوحة": "Plate", "الحقل": "Field", "الاقتراح": "Suggestion",
+    "القيمة": "Value", "السبب": "Reason", "قبل": "Before", "بعد": "After",
+    "صفوف مستخرجة": "Rows read", "مركبات بلوحة": "Vehicles with a plate", "ترويسة أو فاصل": "Header or separator",
+}
+
+
+def _headings(frame, config: dict | None = None) -> dict:
+    """Column settings that show English headings on the English page."""
+    config = dict(config or {})
+    if not _en():
+        return config
+    for name in list(getattr(frame, "columns", [])):
+        english = _COLUMN_EN.get(str(name))
+        if english and name not in config:
+            config[name] = st.column_config.Column(english)
+    return config
+
+
+# Reasons and lines written by the review engine in Arabic, shown in English.
+_PHRASES_EN = (
+    (r"✅ لا توجد خلايا تحتاج مراجعة", "✅ No cells need review"),
+    (r"⚠ (\d+) خلية تحتاج مراجعة", r"⚠ \1 cells need review"),
+    (r"✅ العدد مطابق: (\S+) من (\S+)", r"✅ Count matches: \1 of \2"),
+    (r"⚠ العدد: (\S+) من (\S+)", r"⚠ Count: \1 of \2"),
+    (r"✅ عدد المركبات: (\S+)", r"✅ Vehicles: \1"),
+    (r"✅ تم استخراج الجدول", "✅ Table extracted"),
+    (r"تم (\d+) من (\d+) خلية · باقي ≈ (\S+) دقيقة", r"\1 of \2 cells done · about \3 min left"),
+    (r"نعم، الـ (\d+) المتبقية كلها", r"Yes, the remaining \1 are all"),
+    (r"صفحة (\d+): المرور الأول وجد (\S+)، والباقي استُعيد بإعادة القراءة", r"Page \1: the first pass found \2; the rest came back on a second read"),
+    (r"صفحة (\d+): المرور الأول وجد (\S+)، والناتج (\S+)", r"Page \1: the first pass found \2; the result is \3"),
+    (r"قراءتان متفقتان", "Two readings agree"),
+    (r"مقبول، ضمن العينة", "Acceptable, in the sample"),
+    (r"لون غير واضح", "Colour unclear"),
+    (r"صنع غير واضح", "Make unclear"),
+    (r"لون قليل في المجموعة", "Rare colour in the group"),
+    (r"صنع قليل في المجموعة", "Rare make in the group"),
+    (r"تاريخ ناقص أو غير مقروء", "Date incomplete or unreadable"),
+    (r"تاريخ أقدم من تاريخ الطباعة", "Date older than the print date"),
+    (r"تاريخ قليل في المجموعة", "Rare date in the group"),
+    (r"سنة غير صالحة", "Invalid year"),
+    (r"تاريخ بجانب لون مختلف", "Date next to a different colour"),
+    (r"تاريخ بجانب صنع غير واضح", "Date next to an unclear make"),
+    (r"لونه مختلف عن الصفوف حوله", "Colour differs from the rows around it"),
+    (r"تاريخه مختلف عن الصفين حوله", "Date differs from the two rows around it"),
+    (r"شكل اللون لا يشبه بقية الخلايا", "The colour looks unlike the other cells"),
+    (r"شكل التاريخ لا يشبه بقية الخلايا", "The date looks unlike the other cells"),
+    (r"شكل الصنع لا يشبه بقية الخلايا", "The make looks unlike the other cells"),
+    (r"شكله لا يشبه بقية الخلايا", "It looks unlike the other cells"),
+    (r"بين قيمتين مختلفتين عن الجوار", "Between two values unlike its neighbours"),
+    (r"الرؤية تختلف عن القراءة", "The vision model disagrees with the reading"),
+    (r"يختلف عن السائد في الصفحة \(([^)]*)\)", r"Differs from most of the page (\1)"),
+    (r"تاريخ نادر", "Rare date"),
+    (r"جوار نفس الصفحة والمجموعة", "Neighbours on the same page and group"),
+    (r"قراءة المقطع", "Reading of the cell"),
+    (r"اتفاق المحركين", "Both engines agree"),
+    (r"أقدم من تاريخ طباعة الكشف", "Older than the list's print date"),
+    (r"أقدم من سنة المركبة", "Older than the vehicle's year"),
+    (r"أكبر من سنة الكشف", "Later than the list's year"),
+    (r"قيمة غير معروفة", "Unknown value"),
+    (r"طبقة نص", "text layer"),
+    (r"نص غير مقروء", "unreadable text"),
+    (r"^مسح$", "scan"),
+    (r"^فارغة?$", "empty"),
+    (r"are all فارغة$", "are all empty"),
+    (r"طبقة النص مربعات أو رموز غير مقروءة، وقُرئت الصفحة المصورة بالتعرف الضوئي\.", "The text layer is boxes or unreadable symbols, so the page picture was read with OCR."),
+    (r"تعذر التعرف على أعمدة المركبات\.", "The vehicle columns could not be recognised."),
+    (r"قائمة فارغة لا تعني أن الملف سليم\.", "An empty list does not mean the file is right."),
+    (r"^document too small", "Document too small"),
+    (r" و ", " and "),
+)
+
+
+def _shown(text: object) -> str:
+    """An engine line on screen, in English on the English page. Data values stay as read."""
+    value = str(text or "")
+    if not _en() or not value:
+        return value
+    for pattern, english in _PHRASES_EN:
+        value = re.sub(pattern, english, value)
+    return value
+
+
+_EMPTY = "فارغة"
+
+
+def _empty_word() -> str:
+    return _t(_EMPTY, "empty")
 
 
 def _clip_batch(result: dict, items: list[dict]) -> None:
@@ -1521,10 +1629,10 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
     pairs = [(item, value) for item, value in clip_acceptances(items) if item.get("track") in {None, "safe"}]
     pairs = [(item, value) for item, value in pairs if item.get("track") != "exception"]
     if not pairs:
-        st.caption("لا توجد قراءة آمنة. الاستثناء يُراجع من صورته، بلا قبول جماعي.")
+        st.caption(_t("لا توجد قراءة آمنة. الاستثناء يُراجع من صورته، بلا قبول جماعي.", "No safe readings. An exception is checked from its picture, never in a batch."))
         return
-    st.caption(f"{len(pairs)} قراءة متفق عليها بين قراءتين. الاستثناءات ليست في هذا الزر.")
-    if st.button("قبول كل القراءات الآمنة", type="primary", key="accept_all_clips", width="stretch"):
+    st.caption(_t(f"{len(pairs)} قراءة متفق عليها بين قراءتين. الاستثناءات ليست في هذا الزر.", f"{len(pairs)} cells where two readings agree. Exceptions are not in this button."))
+    if st.button(_t("قبول كل القراءات الآمنة", "Accept all safe readings"), type="primary", key="accept_all_clips", width="stretch"):
         started = time.perf_counter()
         written = _write_cells(result, [(item, value) for item, value in pairs], reclassify=True)
         result["review_cursor"] = 0
@@ -1541,7 +1649,7 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
                 "تحديد": False,
                 "الصفحة": int(item["page"]),
                 "اللوحة": item.get("plate") or "",
-                "الحقل": _FIELD_LABELS.get(item.get("field"), item.get("field")),
+                "الحقل": _field_label(item.get("field")),
                 "الاقتراح": value,
             }
             for item, value in pairs
@@ -1553,13 +1661,13 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
         width="stretch",
         height=220,
         num_rows="fixed",
-        column_config={
-            "تحديد": st.column_config.CheckboxColumn("تحديد"),
-            "الاقتراح": st.column_config.TextColumn("الاقتراح", disabled=True),
-        },
+        column_config=_headings(frame, {
+            "تحديد": st.column_config.CheckboxColumn(_t("تحديد", "Select")),
+            "الاقتراح": st.column_config.TextColumn(_t("الاقتراح", "Suggestion"), disabled=True),
+        }),
         key=f"clip_picker_{result.get('revision', 0)}",
     )
-    if st.button("قبول القراءات الآمنة المحددة", key="accept_picked_clips"):
+    if st.button(_t("قبول القراءات الآمنة المحددة", "Accept the selected safe readings"), key="accept_picked_clips"):
         flags = edited["تحديد"].tolist() if edited is not None and "تحديد" in getattr(edited, "columns", []) else []
         picked = [
             (item, value)
@@ -1567,7 +1675,7 @@ def _clip_batch(result: dict, items: list[dict]) -> None:
             if flag is True or str(flag).strip().lower() in {"true", "1", "yes"}
         ]
         if not picked:
-            st.warning("لم يُحدَّد صف.")
+            st.warning(_t("لم يُحدَّد صف.", "No row selected."))
             return
         started = time.perf_counter()
         written = _write_cells(result, picked, reclassify=True)
@@ -1661,8 +1769,11 @@ def ui_text(value: object) -> str:
 
 
 def _card_header(item: dict) -> str:
-    label = _FIELD_LABELS.get(item.get("field"), item.get("field"))
-    return f"لوحة {ui_text(item.get('plate'))} · صفحة {ui_text(item.get('page'))} · {label}"
+    label = _field_label(item.get("field"))
+    return _t(
+        f"لوحة {ui_text(item.get('plate'))} · صفحة {ui_text(item.get('page'))} · {label}",
+        f"Plate {ui_text(item.get('plate'))} · page {ui_text(item.get('page'))} · {label}",
+    )
 
 
 def _row_y(result: dict, item: dict) -> float:
@@ -1704,7 +1815,7 @@ def _images_ready(result: dict) -> bool:
     bank = _page_bank(result)
     if bank is not None and bank.ready:
         return True
-    st.info("جاري تجهيز صور الصفحات، يرجى الانتظار")
+    st.info(_t("جاري تجهيز صور الصفحات، يرجى الانتظار", "Preparing the page images, please wait"))
 
     @st.fragment(run_every=1)
     def _refresh_images() -> None:
@@ -1829,19 +1940,23 @@ def _run_vision_batch(result: dict, items: list[dict], api_key: str) -> None:
 def _offer_vision(result: dict, items: list[dict]) -> None:
     """Off until the reviewer agrees. The desktop app never sends a crop anywhere."""
     if os.environ.get("PDF_TOOL_OFFLINE") == "1":
-        st.caption("التطبيق يعمل دون اتصال. لا تُرسل صور الخلايا إلى أي خدمة.")
+        st.caption(_t("التطبيق يعمل دون اتصال. لا تُرسل صور الخلايا إلى أي خدمة.", "The app works offline. Cell images are not sent anywhere."))
         return
-    st.caption("نموذج الرؤية اختياري ومطفأ. لا يُرسل شيء قبل الموافقة.")
-    opted = st.checkbox("إرسال صور الخلايا الحمراء والصفراء إلى نموذج رؤية", value=False, key="vision_opt_in")
+    st.caption(_t("نموذج الرؤية اختياري ومطفأ. لا يُرسل شيء قبل الموافقة.", "The vision model is optional and off. Nothing is sent before you agree."))
+    opted = st.checkbox(_t("إرسال صور الخلايا الحمراء والصفراء إلى نموذج رؤية", "Send the red and yellow cell images to a vision model"), value=False, key="vision_opt_in")
     if not opted:
         result["vision_consent"] = False
         return
     st.warning(
-        "بالموافقة تُرسل فقط صورة الخلية الحمراء أو الصفراء، وليس الصفحة. "
-        "النتيجة تُحفظ هنا وتُسجَّل في سجل محلي، وتظهر كإشارة: توافق القراءة أو تختلف عنها."
+        _t(
+            "بالموافقة تُرسل فقط صورة الخلية الحمراء أو الصفراء، وليس الصفحة. "
+            "النتيجة تُحفظ هنا وتُسجَّل في سجل محلي، وتظهر كإشارة: توافق القراءة أو تختلف عنها.",
+            "If you agree, only the red or yellow cell's image is sent, not the page. "
+            "The answer is kept here, logged locally, and shown as a sign: it agrees with the reading or not.",
+        )
     )
-    api_key = st.text_input("مفتاح الواجهة", type="password", key="vision_api_key")
-    if st.button("أوافق على إرسال صور هذه الخلايا فقط", key="vision_consent_button"):
+    api_key = st.text_input(_t("مفتاح الواجهة", "API key"), type="password", key="vision_api_key")
+    if st.button(_t("أوافق على إرسال صور هذه الخلايا فقط", "I agree to send these cell images only"), key="vision_consent_button"):
         result["vision_consent"] = True
         result["vision_key"] = api_key or os.environ.get("ANTHROPIC_API_KEY", "")
         st.session_state[_EXCEL_RESULT] = result
@@ -1849,13 +1964,13 @@ def _offer_vision(result: dict, items: list[dict]) -> None:
         return
     key = str(result.get("vision_key") or os.environ.get("ANTHROPIC_API_KEY", "")).strip()
     if not key:
-        st.error("لا يوجد مفتاح، ولم يُرسل شيء.")
+        st.error(_t("لا يوجد مفتاح، ولم يُرسل شيء.", "There is no key; nothing was sent."))
         return
     if result.get("vision_running"):
-        st.info("جاري قراءة الصور.")
+        st.info(_t("جاري قراءة الصور.", "Reading the images."))
         return
     if result.get("vision"):
-        st.caption(f"وصلت قراءة الرؤية لـ {len(result.get('vision') or {})} خلية.")
+        st.caption(_t(f"وصلت قراءة الرؤية لـ {len(result.get('vision') or {})} خلية.", f"The vision model read {len(result.get('vision') or {})} cells."))
         return
     result["vision_running"] = True
 
@@ -1867,7 +1982,7 @@ def _offer_vision(result: dict, items: list[dict]) -> None:
             result["vision_running"] = False
 
     threading.Thread(target=work, daemon=True).start()
-    st.info("جاري قراءة الصور.")
+    st.info(_t("جاري قراءة الصور.", "Reading the images."))
 
 
 def _vision_line(result: dict, item: dict) -> None:
@@ -1876,9 +1991,9 @@ def _vision_line(result: dict, item: dict) -> None:
     if not seen:
         return
     if seen == blank_text(item.get("value")):
-        _big("الرؤية توافق القراءة", 18)
+        _big(_t("الرؤية توافق القراءة", "The vision model agrees with the reading"), 18)
     else:
-        _big(f"الرؤية تختلف عن القراءة: {ui_text(seen)}", 18)
+        _big(_t("الرؤية تختلف عن القراءة: ", "The vision model reads it differently: ") + ui_text(seen), 18)
 
 
 def _yellow_one(result: dict, items: list[dict]) -> None:
@@ -1886,9 +2001,9 @@ def _yellow_one(result: dict, items: list[dict]) -> None:
     cursor = max(0, min(int(result.get("yellow_cursor") or 0), len(items) - 1))
     result["yellow_cursor"] = cursor
     item = items[cursor]
-    label = _FIELD_LABELS.get(item["field"], item["field"])
-    shown = ui_text(item.get("value")) or "فارغة"
-    _big(f"مراجعة سريعة {ui_text(cursor + 1)} من {ui_text(len(items))}", 22)
+    label = _field_label(item["field"])
+    shown = ui_text(item.get("value")) or _empty_word()
+    _big(_t(f"مراجعة سريعة {ui_text(cursor + 1)} من {ui_text(len(items))}", f"Quick review {ui_text(cursor + 1)} of {ui_text(len(items))}"), 22)
     _big(_card_header(item), 28)
     if _images_ready(result):
         _prefetch_cards(result, items, cursor)
@@ -1896,16 +2011,16 @@ def _yellow_one(result: dict, items: list[dict]) -> None:
         if image:
             st.image(image, width="stretch")
             if _row_guessed(result, item):
-                st.caption(f"مكان هذا الصف تقديري: ابحث في الصورة عن اللوحة {item.get('plate')}، والعمود المؤطّر هو العمود المطلوب.")
-    _big(f"{label} المقروء: {shown}", 26)
-    _big(str(item.get("reason") or ""), 18)
+                st.caption(_t(f"مكان هذا الصف تقديري: ابحث في الصورة عن اللوحة {item.get('plate')}، والعمود المؤطّر هو العمود المطلوب.", f"This row's place is estimated: look for plate {item.get('plate')} in the picture; the framed column is the one asked about."))
+    _big(_t(f"{label} المقروء: {shown}", f"{label} read: {shown}"), 26)
+    _big(_shown(item.get("reason") or ""), 18)
     _vision_line(result, item)
     identity = f"{item['page']}|{item['plate']}|{item['field']}"
     for index, value in enumerate(_quick_picks(result, item)):
         if st.button(value, key=f"yellow_{identity}_{index}", width="stretch"):
             _finish_yellow(result, item, value)
-    typed = st.text_input("أو اكتب القيمة", key=f"yellow_type_{identity}")
-    if st.button("حفظ والانتقال", key="yellow_save", width="stretch"):
+    typed = st.text_input(_t("أو اكتب القيمة", "Or type the value"), key=f"yellow_type_{identity}")
+    if st.button(_t("حفظ والانتقال", "Save and next"), key="yellow_save", width="stretch"):
         _finish_yellow(result, item, blank_text(typed))
 
 
@@ -1953,9 +2068,9 @@ def _review_one(result: dict, items: list[dict]) -> None:
     cursor = max(0, min(int(result.get("red_cursor") or 0), len(items) - 1))
     result["red_cursor"] = cursor
     item = items[cursor]
-    label = _FIELD_LABELS.get(item["field"], item["field"])
-    shown = ui_text(item.get("value")) or "فارغة"
-    _big(f"{ui_text(cursor + 1)} من {ui_text(len(items))}", 22)
+    label = _field_label(item["field"])
+    shown = ui_text(item.get("value")) or _empty_word()
+    _big(_t(f"{ui_text(cursor + 1)} من {ui_text(len(items))}", f"{ui_text(cursor + 1)} of {ui_text(len(items))}"), 22)
     _big(_card_header(item), 28)
     if _images_ready(result):
         _prefetch_cards(result, items, cursor)
@@ -1963,23 +2078,23 @@ def _review_one(result: dict, items: list[dict]) -> None:
         if image:
             st.image(image, width="stretch")
             if _row_guessed(result, item):
-                st.caption(f"مكان هذا الصف تقديري: ابحث في الصورة عن اللوحة {item.get('plate')}، والعمود المؤطّر هو العمود المطلوب.")
-    _big(f"{label} المقروء: {shown}. صح؟", 26)
-    _big(str(item.get("reason") or ""), 18)
+                st.caption(_t(f"مكان هذا الصف تقديري: ابحث في الصورة عن اللوحة {item.get('plate')}، والعمود المؤطّر هو العمود المطلوب.", f"This row's place is estimated: look for plate {item.get('plate')} in the picture; the framed column is the one asked about."))
+    _big(_t(f"{label} المقروء: {shown}. صح؟", f"{label} read: {shown}. Right?"), 26)
+    _big(_shown(item.get("reason") or ""), 18)
     _vision_line(result, item)
     identity = f"{item['page']}|{item['plate']}|{item['field']}"
     if result.get("red_asking") == identity:
-        _big("اختر القيمة الصحيحة", 22)
+        _big(_t("اختر القيمة الصحيحة", "Choose the right value"), 22)
         picks = _quick_picks(result, item)
         for index, value in enumerate(picks):
             if st.button(value, key=f"pick_{identity}_{index}", width="stretch"):
                 _advance(result, item, value)
-        typed = st.text_input("اكتب القيمة", key=f"type_{identity}")
+        typed = st.text_input(_t("اكتب القيمة", "Type the value"), key=f"type_{identity}")
         save_col, back_col = st.columns(2)
         with save_col:
-            save = st.button("حفظ", type="primary", key="red_type_save", width="stretch")
+            save = st.button(_t("حفظ", "Save"), type="primary", key="red_type_save", width="stretch")
         with back_col:
-            back = st.button("رجوع", key="red_type_back", width="stretch")
+            back = st.button(_t("رجوع", "Back"), key="red_type_back", width="stretch")
         if save:
             _advance(result, item, blank_text(typed))
         if back:
@@ -1989,9 +2104,9 @@ def _review_one(result: dict, items: list[dict]) -> None:
         return
     yes_col, no_col = st.columns(2)
     with yes_col:
-        yes = st.button("✔ صح", key="red_yes", width="stretch")
+        yes = st.button(_t("✔ صح", "✔ Right"), key="red_yes", width="stretch")
     with no_col:
-        no = st.button("✘ غلط", key="red_no", width="stretch")
+        no = st.button(_t("✘ غلط", "✘ Wrong"), key="red_no", width="stretch")
     if yes:
         _advance(result, item, None)
     if no:
@@ -2004,15 +2119,15 @@ def _follow_up(result: dict) -> None:
     pending = list(result.get("red_follow") or [])
     if not pending:
         return
-    st.caption("هذه الخلايا علّمتها خاطئة. اكتب القيمة الصحيحة، أو اترك الحقل فارغاً.")
+    st.caption(_t("هذه الخلايا علّمتها خاطئة. اكتب القيمة الصحيحة، أو اترك الحقل فارغاً.", "You marked these cells wrong. Type the right value, or leave the field empty."))
     revision = int(result.get("revision") or 0)
     boxes = []
     for item in pending:
-        label = _FIELD_LABELS.get(item["field"], item["field"])
+        label = _field_label(item["field"])
         key = f"red_fix_{item['page']}_{item['plate']}_{item['field']}_{revision}"
         boxes.append((item, key))
-        st.text_input(f"لوحة {item['plate']} · {label}", key=key)
-    if st.button("حفظ التصحيحات", key="red_save_fixes"):
+        st.text_input(_t(f"لوحة {item['plate']} · {label}", f"Plate {item['plate']} · {label}"), key=key)
+    if st.button(_t("حفظ التصحيحات", "Save the corrections"), key="red_save_fixes"):
         started = time.perf_counter()
         changes = [(item, blank_text(st.session_state.get(key))) for item, key in boxes]
         written = _write_cells(result, changes)
@@ -2032,36 +2147,37 @@ def _accepted_tiers(result: dict, tiers: dict[str, list[dict]]) -> None:
     amber = list(tiers.get("amber") or [])
     sample = list(tiers.get("amber_sample") or [])
     if green and not result.get("green_done"):
-        _big(f"متفق عليه: {len(green)} خلية. بلا مراجعة.", 18)
-        if st.button("قبول كل المتفق عليه", key="accept_green"):
+        _big(_t(f"متفق عليه: {len(green)} خلية. بلا مراجعة.", f"Agreed: {len(green)} cells. No review needed."), 18)
+        if st.button(_t("قبول كل المتفق عليه", "Accept everything agreed"), key="accept_green"):
             result["green_done"] = True
             st.session_state[_EXCEL_RESULT] = result
             _rerun_review()
     if result.get("amber_done"):
-        _big(f"مقبول: {len(amber)} خلية.", 18)
+        _big(_t(f"مقبول: {len(amber)} خلية.", f"Acceptable: {len(amber)} cells."), 18)
         return
-    _big(f"مقبول: {len(amber)} خلية. عينة للمراجعة: {len(sample)}.", 18)
-    if amber and st.button("قبول كل المقبول", key="accept_amber"):
+    _big(_t(f"مقبول: {len(amber)} خلية. عينة للمراجعة: {len(sample)}.", f"Acceptable: {len(amber)} cells. Sample to review: {len(sample)}."), 18)
+    if amber and st.button(_t("قبول كل المقبول", "Accept everything acceptable"), key="accept_amber"):
         result["amber_done"] = True
         st.session_state[_EXCEL_RESULT] = result
         _rerun_review()
     if not sample:
         return
-    with st.expander("عينة العنبر", expanded=False):
+    with st.expander(_t("عينة العنبر", "Amber sample"), expanded=False):
         st.dataframe(
             pd.DataFrame(
                 [
                     {
                         "الصفحة": int(item["page"]),
                         "اللوحة": item["plate"],
-                        "الحقل": _FIELD_LABELS.get(item["field"], item["field"]),
-                        "القيمة": blank_text(item.get("value")) or "فارغة",
+                        "الحقل": _field_label(item["field"]),
+                        "القيمة": blank_text(item.get("value")) or _empty_word(),
                     }
                     for item in sample
                 ]
             ),
             hide_index=True,
             width="stretch",
+            column_config=_headings(pd.DataFrame(columns=["الصفحة", "اللوحة", "الحقل", "القيمة"])),
         )
 
 
@@ -2233,7 +2349,7 @@ def _perform_accept(result: dict, cluster: dict, label: str) -> None:
     """Write one reading across the group. Outliers stay as they were. No reclassify."""
     started = time.perf_counter()
     text = blank_text(label).replace("\u200e", "")
-    chosen = "" if text == "فارغة" else text
+    chosen = "" if text in {_EMPTY, "empty"} else text
     members = [
         member
         for member in cluster.get("members") or []
@@ -2270,8 +2386,8 @@ def _perform_accept(result: dict, cluster: dict, label: str) -> None:
         started,
         [(int(change["row_index"]), int(change["column"]), str(change["after"])) for change in written],
     )
-    field_label = _FIELD_LABELS.get(str(cluster.get("field") or ""), cluster.get("field"))
-    result["cluster_notice"] = f"✔ حُفظ {len(identities)} خلايا: {field_label} = {text or 'فارغة'} (تراجع)"
+    field_label = _field_label(str(cluster.get("field") or ""))
+    result["cluster_notice"] = _t(f"✔ حُفظ {len(identities)} خلايا: {field_label} = {text or 'فارغة'} (تراجع)", f"✔ Saved {len(identities)} cells: {field_label} = {text or 'empty'} (undo)")
     result["cluster_notice_shown"] = False
     result["pending_undo"] = True
     result["cluster_scroll"] = True
@@ -2489,8 +2605,8 @@ def _paint_cluster(result: dict) -> None:
         unsafe_allow_html=True,
     )
     header = progress_text(len(done_ids), total, float(result.get("ms_per_cell") or 0))
-    st.markdown(f'<div class="review-progress"><strong>{html.escape(header)}</strong></div>', unsafe_allow_html=True)
-    if result.get("pending_undo") and st.button("تراجع", key="cluster_undo"):
+    st.markdown(f'<div class="review-progress"><strong>{html.escape(_shown(header))}</strong></div>', unsafe_allow_html=True)
+    if result.get("pending_undo") and st.button(_t("تراجع", "Undo"), key="cluster_undo"):
         _undo_cluster(result)
         st.session_state[_EXCEL_RESULT] = result
         _rerun_cluster()
@@ -2502,15 +2618,15 @@ def _paint_cluster(result: dict) -> None:
     }
     open_red = [item for item in tiers.get("red") or [] if _item_identity(item) not in covered]
     red_rows = len({(item["page"], item["plate"]) for item in open_red})
-    _big(f"أحمر بعد التجميع: {ui_text(len(open_red))} خلية في {ui_text(red_rows)} صف.", 20)
+    _big(_t(f"أحمر بعد التجميع: {ui_text(len(open_red))} خلية في {ui_text(red_rows)} صف.", f"Red after grouping: {ui_text(len(open_red))} cells in {ui_text(red_rows)} rows."), 20)
     if not clusters:
         return
-    _big(f"مجموعات متشابهة: {ui_text(len(clusters))}. كل مجموعة سؤال واحد.", 20)
+    _big(_t(f"مجموعات متشابهة: {ui_text(len(clusters))}. كل مجموعة سؤال واحد.", f"Similar groups: {ui_text(len(clusters))}. Each group is one question."), 20)
     cursor = max(0, min(int(result.get("cluster_cursor") or 0), len(clusters) - 1))
     result["cluster_cursor"] = cursor
     cluster = clusters[cursor]
     label = str(cluster.get("label") or "فارغة")
-    field_label = _FIELD_LABELS.get(cluster["field"], cluster["field"])
+    field_label = _field_label(cluster["field"])
     members = list(cluster.get("members") or [])
     outliers = list(cluster.get("outliers") or [])
     display = outliers + members
@@ -2520,18 +2636,24 @@ def _paint_cluster(result: dict) -> None:
         result["cluster_grid"] = 0
     scanned = _mark_scanned(result, cluster, len(display), offset)
     decision = cluster_decision(cluster, set(result.get("cluster_out") or []), scanned)
-    _big(f"مجموعة {ui_text(cursor + 1)} من {ui_text(len(clusters))}", 22)
-    _big(f"{field_label}: هذه كلها: {ui_text(label)}؟", 28)
+    _big(_t(f"مجموعة {ui_text(cursor + 1)} من {ui_text(len(clusters))}", f"Group {ui_text(cursor + 1)} of {ui_text(len(clusters))}"), 22)
+    _big(_t(f"{field_label}: هذه كلها: {ui_text(label)}؟", f"{field_label}: are these all {ui_text(_shown(label))}?"), 28)
+    single_page = len(cluster.get("pages") or [cluster["page"]]) <= 1
     _big(
-        f"{ui_text(decision['count'])} خلية بنفس القراءة، "
-        + (f"صفحة {ui_text(cluster['page'])}." if len(cluster.get("pages") or [cluster["page"]]) <= 1
-           else "الصفحات " + "، ".join(ui_text(p) for p in cluster.get("pages") or []) + "."),
+        _t(
+            f"{ui_text(decision['count'])} خلية بنفس القراءة، "
+            + (f"صفحة {ui_text(cluster['page'])}." if single_page
+               else "الصفحات " + "، ".join(ui_text(p) for p in cluster.get("pages") or []) + "."),
+            f"{ui_text(decision['count'])} cells with the same reading, "
+            + (f"page {ui_text(cluster['page'])}." if single_page
+               else "pages " + ", ".join(ui_text(p) for p in cluster.get("pages") or []) + "."),
+        ),
         18,
     )
     if outliers:
-        _big(f"{ui_text(len(outliers))} خلية بقراءة مختلفة في أول الصف. القبول لا يكتبها.", 18)
+        _big(_t(f"{ui_text(len(outliers))} خلية بقراءة مختلفة في أول الصف. القبول لا يكتبها.", f"{ui_text(len(outliers))} cells read differently are first in the row. Accepting does not write them."), 18)
     if not _images_ready(result):
-        st.info("جاري تجهيز صور الخلايا")
+        st.info(_t("جاري تجهيز صور الخلايا", "Preparing the cell images"))
         return
     window = display[offset : offset + _CLUSTER_PAGE]
     enlarged = str(result.get("cluster_zoom") or "")
@@ -2542,51 +2664,51 @@ def _paint_cluster(result: dict) -> None:
         for slot, member in enumerate(row):
             with slots[slot]:
                 identity = _item_identity(member)
-                reading = blank_text(member.get("value")) or "فارغة"
+                reading = blank_text(member.get("value")) or _empty_word()
                 odd = any(_item_identity(item) == identity for item in outliers)
-                st.caption(f"مختلفة: {reading} · {member.get('plate')}" if odd else str(member.get("plate") or ""))
+                st.caption(_t(f"مختلفة: {reading} · {member.get('plate')}", f"Different: {reading} · {member.get('plate')}") if odd else str(member.get("plate") or ""))
                 image = _trim_crop(_word_image(result, member))
                 if image:
                     _show_crop(image, 168 if enlarged == identity else 96)
                 eject_col, zoom_col = st.columns(2)
                 with eject_col:
-                    if st.button("إخراج", key=f"cluster_out_{cluster['id']}_{identity}", width="stretch"):
+                    if st.button(_t("إخراج", "Take out"), key=f"cluster_out_{cluster['id']}_{identity}", width="stretch"):
                         _eject_from_cluster(result, cluster, identity)
                         st.session_state[_EXCEL_RESULT] = result
                         _rerun_cluster()
                 with zoom_col:
-                    if st.button("تكبير", key=f"cluster_zoom_{cluster['id']}_{identity}", width="stretch"):
+                    if st.button(_t("تكبير", "Zoom"), key=f"cluster_zoom_{cluster['id']}_{identity}", width="stretch"):
                         result["cluster_zoom"] = "" if enlarged == identity else identity
                         st.session_state[_EXCEL_RESULT] = result
                         _rerun_cluster()
     if len(display) > _CLUSTER_PAGE:
         back_col, next_col = st.columns(2)
         with back_col:
-            if offset and st.button("السابق", key=f"cluster_prev_{cluster['id']}", width="stretch"):
+            if offset and st.button(_t("السابق", "Previous"), key=f"cluster_prev_{cluster['id']}", width="stretch"):
                 result["cluster_grid"] = max(0, offset - _CLUSTER_PAGE)
                 st.session_state[_EXCEL_RESULT] = result
                 _rerun_cluster()
         with next_col:
-            if offset + _CLUSTER_PAGE < len(display) and st.button("التالي", key=f"cluster_next_{cluster['id']}", width="stretch"):
+            if offset + _CLUSTER_PAGE < len(display) and st.button(_t("التالي", "Next"), key=f"cluster_next_{cluster['id']}", width="stretch"):
                 result["cluster_grid"] = offset + _CLUSTER_PAGE
                 st.session_state[_EXCEL_RESULT] = result
                 _rerun_cluster()
     if not decision["ready"]:
-        st.caption("أخرج الخلايا المختلفة، أو اعرض آخر الصفحة، قبل الحفظ.")
-    if st.button(decision["label"], key=f"cluster_yes_{cluster['id']}", width="stretch", disabled=not decision["ready"]):
+        st.caption(_t("أخرج الخلايا المختلفة، أو اعرض آخر الصفحة، قبل الحفظ.", "Take out the different cells, or show the rest of the page, before saving."))
+    if st.button(_shown(decision["label"]), key=f"cluster_yes_{cluster['id']}", width="stretch", disabled=not decision["ready"]):
         _queue_accept(result, cluster, label)
     picks = _cluster_picks(result, cluster, label)
     if picks:
-        st.caption("أو كلها قيمة أخرى:")
+        st.caption(_t("أو كلها قيمة أخرى:", "Or they are all another value:"))
         slots = st.columns(len(picks))
         for slot, value in zip(slots, picks):
             with slot:
                 if st.button(value, key=f"cluster_pick_{cluster['id']}_{value}", width="stretch", disabled=not decision["ready"]):
                     _queue_accept(result, cluster, value)
-    typed = st.text_input("أو قيمة واحدة للخلايا بنفس القراءة", key=f"cluster_type_{cluster['id']}")
+    typed = st.text_input(_t("أو قيمة واحدة للخلايا بنفس القراءة", "Or one value for the cells with this reading"), key=f"cluster_type_{cluster['id']}")
     typed_ready = bool(decision["ready"] and blank_text(typed))
     if st.button(
-        "تطبيق القيمة المكتوبة على هذه القراءة",
+        _t("تطبيق القيمة المكتوبة على هذه القراءة", "Apply the typed value to this reading"),
         key=f"cluster_apply_{cluster['id']}",
         width="stretch",
         disabled=not typed_ready,
@@ -2649,7 +2771,7 @@ def _cluster_board() -> None:
             unsafe_allow_html=True,
         )
         seconds = _eta_seconds(result, int(job.get("cells") or 1))
-        st.warning(f"جاري الحفظ… (حوالي {ui_text(seconds)} ثانية)")
+        st.warning(_t(f"جاري الحفظ… (حوالي {ui_text(seconds)} ثانية)", f"Saving… (about {ui_text(seconds)} s)"))
         st.session_state[_EXCEL_RESULT] = result
         st.rerun(scope="fragment")
     if isinstance(job, dict) and job.get("go"):
@@ -2673,19 +2795,21 @@ def _start_report(result: dict, tiers: dict) -> None:
     weak_pages = sum(1 for item in kinds if item.get("kind") == "نص غير مقروء")
     total = _ensure_review_total(result, tiers)
     score = difficulty_score(kinds, missing) if kinds else 0
-    columns = "الأعمدة غير معروفة" if missing else "الأعمدة معروفة"
-    line = (
+    columns = _t("الأعمدة غير معروفة", "The columns are not recognised") if missing else _t("الأعمدة معروفة", "The columns are recognised")
+    line = _t(
         f"تقرير البداية: {text_pages} صفحة بطبقة نص، {scan_pages} صفحة مسح، {weak_pages} صفحة نص غير مقروء. "
-        f"الصعوبة {score}. المتوقع مراجعته {total} خلية. {columns}."
+        f"الصعوبة {score}. المتوقع مراجعته {total} خلية. {columns}.",
+        f"Start report: {text_pages} text-layer pages, {scan_pages} scanned pages, {weak_pages} unreadable-text pages. "
+        f"Difficulty {score}. Expected to review: {total} cells. {columns}.",
     )
     if result.get("resumed"):
-        line += " تم استئناف جلسة المراجعة."
+        line += _t(" تم استئناف جلسة المراجعة.", " Review session resumed.")
     if missing:
-        st.error(line + " لا تراجع الخلايا قبل تصحيح الأعمدة. قائمة فارغة لا تعني أن الملف سليم. " + warning)
+        st.error(line + _t(" لا تراجع الخلايا قبل تصحيح الأعمدة. قائمة فارغة لا تعني أن الملف سليم. ", " Do not review cells before the columns are fixed. An empty list does not mean the file is right. ") + _shown(warning))
     else:
         st.info(line)
     if kinds:
-        st.caption(" · ".join(f"صفحة {item['page']}: {item['kind']}" for item in kinds))
+        st.caption(" · ".join(_t(f"صفحة {item['page']}: {item['kind']}", f"Page {item['page']}: {_shown(item['kind'])}") for item in kinds))
 
 
 def _rerun_review() -> None:
@@ -2722,7 +2846,7 @@ def _excel_workspace(result: dict) -> None:
         recent = [int(item) for item in (result.get("action_ms") or [])]
         average = int(sum(recent) / len(recent)) if recent else 1000
         seconds = max(1, round(average / 1000))
-        st.info(f"جاري الحفظ… (حوالي {ui_text(seconds)} ثانية)")
+        st.info(_t(f"جاري الحفظ… (حوالي {ui_text(seconds)} ثانية)", f"Saving… (about {ui_text(seconds)} s)"))
         st.progress(0.35)
         result["bulk_wait"] = False
         st.session_state[_EXCEL_RESULT] = result
@@ -2731,23 +2855,23 @@ def _excel_workspace(result: dict) -> None:
     items = list(tiers["red"])
     facts = banner_facts(list(result.get("validation") or []), len(items))
     if facts["count_ok"]:
-        st.success(facts["count_line"])
+        st.success(_shown(facts["count_line"]))
     else:
-        st.warning(facts["count_line"])
+        st.warning(_shown(facts["count_line"]))
     status = queue_status(facts["issue_count"], str(result.get("column_warning") or ""))
     if "تعذر" in status or "لا تعني" in status:
-        st.error(status)
+        st.error(_shown(status))
     elif status.startswith("✅"):
-        st.success(status)
+        st.success(_shown(status))
     else:
-        st.warning(status)
+        st.warning(_shown(status))
     visual_note = str(tiers.get("visual_note") or "")
     if visual_note:
-        st.warning(visual_note + " — تُستخدم مكتبة الأشكال المؤكدة كمرجع.")
+        st.warning(_shown(visual_note) + _t(" — تُستخدم مكتبة الأشكال المؤكدة كمرجع.", " — the library of confirmed shapes is used as the reference."))
     _start_report(result, tiers)
     for page in facts["pages"]:
-        st.write(page["line"])
-        if st.button(f"راجع صفحة {page['page']}", key=f"goto_page_{page['page']}"):
+        st.write(_shown(page["line"]))
+        if st.button(_t(f"راجع صفحة {page['page']}", f"Review page {page['page']}"), key=f"goto_page_{page['page']}"):
             result["red_cursor"] = 0
             result["red_asking"] = ""
             for index, item in enumerate(items):
@@ -2761,7 +2885,7 @@ def _excel_workspace(result: dict) -> None:
     yellow = list(tiers.get("yellow") or [])
     review_items = list(items) + yellow
     if any(str(item.get("field") or "") in {"color", "make", "date"} for item in review_items) and not result.get("crop_bank"):
-        with st.spinner("تجميع الخلايا المتشابهة"):
+        with st.spinner(_t("تجميع الخلايا المتشابهة", "Grouping similar cells")):
             _review_clusters(result, review_items)
     else:
         _review_clusters(result, review_items)
@@ -2777,37 +2901,37 @@ def _excel_workspace(result: dict) -> None:
         _review_one(result, red_cards)
     if yellow_cards:
         rows = len({(item["page"], item["plate"]) for item in yellow_cards})
-        _big(f"أصفر بعد التجميع: {len(yellow_cards)} خلية في {rows} صف. قراءة غير واضحة أو فارغة.", 20)
+        _big(_t(f"أصفر بعد التجميع: {len(yellow_cards)} خلية في {rows} صف. قراءة غير واضحة أو فارغة.", f"Yellow after grouping: {len(yellow_cards)} cells in {rows} rows. Unclear or empty readings."), 20)
         _yellow_one(result, yellow_cards)
-    if result.get("undo") and st.button("تراجع عن آخر تعديل", key="excel_undo"):
+    if result.get("undo") and st.button(_t("تراجع عن آخر تعديل", "Undo the last change"), key="excel_undo"):
         started = time.perf_counter()
         restored = _undo_cluster(result) if result.get("pending_undo") else _undo_last(result)
         _mark_action(result, started, restored)
         st.session_state[_EXCEL_RESULT] = result
-        st.toast(f"أُلغي تعديل {len(restored)} خلية خلال {result['last_ms']} مللي ثانية")
+        st.toast(_t(f"أُلغي تعديل {len(restored)} خلية خلال {result['last_ms']} مللي ثانية", f"Undid {len(restored)} cells in {result['last_ms']} ms"))
         _rerun_review()
     _download_excel(result)
     if result.get("last_ms") is not None:
-        st.caption(f"آخر إجراء: {int(result['last_ms'])} مللي ثانية")
+        st.caption(_t(f"آخر إجراء: {int(result['last_ms'])} مللي ثانية", f"Last action: {int(result['last_ms'])} ms"))
     _bulk_panel(result, items)
     _advanced_excel(result, list(items) + list(tiers.get("yellow") or []))
 
 
 def _review_card(result: dict, items: list[dict], cursor: int) -> None:
     item = items[cursor]
-    label = _FIELD_LABELS.get(item["field"], item["field"])
-    st.caption(f"{cursor + 1} من {len(items)}")
-    plate = item["plate"] or "بدون لوحة"
-    st.markdown(f"**لوحة {plate} — صفحة {item['page']} — {label}**")
+    label = _field_label(item["field"])
+    st.caption(_t(f"{cursor + 1} من {len(items)}", f"{cursor + 1} of {len(items)}"))
+    plate = item["plate"] or _t("بدون لوحة", "no plate")
+    st.markdown(_t(f"**لوحة {plate} — صفحة {item['page']} — {label}**", f"**Plate {plate} — page {item['page']} — {label}**"))
     st.caption(item["reason"])
     _prefetch_crop(result, items, cursor)
     image = _review_image(result, int(item["page"]), str(item["plate"]), str(item["field"]))
     if image:
         st.image(image, width="stretch")
     else:
-        st.caption("لا تتوفر صورة لهذا الصف. القيمة الحالية ظاهرة أدناه.")
+        st.caption(_t("لا تتوفر صورة لهذا الصف. القيمة الحالية ظاهرة أدناه.", "No image for this row. The current value is shown below."))
     current = blank_text(item.get("value"))
-    st.caption("القيمة الحالية: " + (current if current else "فارغة"))
+    st.caption(_t("القيمة الحالية: ", "Current value: ") + (current if current else "فارغة"))
     field_key = f"review_text_{item['row_index']}_{item['field']}_{result.get('revision', 0)}"
     reasons = list(item.get("suggestion_reasons") or [])
     paired = [
@@ -2823,12 +2947,12 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
         if suggestion_kind(reason) not in {"clip", "neighbour"}
     ]
     if item.get("track") == "exception":
-        st.caption("استثناء. لا يُقبل مع الدفعة. الصورة هي صف هذه اللوحة.")
+        st.caption(_t("استثناء. لا يُقبل مع الدفعة. الصورة هي صف هذه اللوحة.", "Exception. Not accepted in a batch. The image is this plate's row."))
     elif clips and item.get("track") == "safe":
-        st.caption("قراءتان متفقتان. يمكن قبولها من زر القراءات الآمنة.")
+        st.caption(_t("قراءتان متفقتان. يمكن قبولها من زر القراءات الآمنة.", "Two readings agree. It can be accepted with the safe readings button."))
     if clips and item.get("track") != "exception":
         if item.get("track") != "safe":
-            st.caption("قراءة واحدة. لا تُقبل إلا من هذا الصف.")
+            st.caption(_t("قراءة واحدة. لا تُقبل إلا من هذا الصف.", "One reading. Accepted only from this row."))
         buttons = st.columns(len(clips))
         for index, (suggestion, reason) in enumerate(clips):
             with buttons[index]:
@@ -2838,7 +2962,7 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
                 if reason:
                     st.caption(reason)
     if neighbours:
-        st.caption("جوار نفس الصفحة. لا يُقبل إلا من هذا الصف.")
+        st.caption(_t("جوار نفس الصفحة. لا يُقبل إلا من هذا الصف.", "Neighbours on the same page. Accepted only from this row."))
         buttons = st.columns(len(neighbours))
         for index, (suggestion, reason) in enumerate(neighbours):
             with buttons[index]:
@@ -2856,19 +2980,19 @@ def _review_card(result: dict, items: list[dict], cursor: int) -> None:
                     _rerun_review()
                 if reason:
                     st.caption(reason)
-    typed = st.text_input("أو اكتب القيمة", key=field_key)
+    typed = st.text_input(_t("أو اكتب القيمة", "Or type the value"), key=field_key)
     save_col, skip_col, close_col = st.columns(3)
     with save_col:
-        save = st.button("حفظ والتالي", type="primary", key="excel_save_next", width="stretch")
+        save = st.button(_t("حفظ والتالي", "Save and next"), type="primary", key="excel_save_next", width="stretch")
     with skip_col:
-        skip = st.button("تخطي", key="excel_skip", width="stretch")
+        skip = st.button(_t("تخطي", "Skip"), key="excel_skip", width="stretch")
     with close_col:
-        close = st.button("إغلاق المراجعة", key="excel_close_review", width="stretch")
+        close = st.button(_t("إغلاق المراجعة", "Close the review"), key="excel_close_review", width="stretch")
     if save:
         started = time.perf_counter()
         chosen = blank_text(typed)
         if not chosen:
-            st.warning("اختر اقتراحاً أو اكتب قيمة. التخطي يترك الخلية كما هي.")
+            st.warning(_t("اختر اقتراحاً أو اكتب قيمة. التخطي يترك الخلية كما هي.", "Choose a suggestion or type a value. Skip leaves the cell as it is."))
         else:
             current_key = (int(item["row_index"]), str(item["field"]))
             written = _write_cells(result, [(item, chosen)], reclassify=True)
@@ -2901,15 +3025,15 @@ def _bulk_panel(result: dict, items: list[dict]) -> None:
     """Several cells can take one value, after the affected rows are shown."""
     if not items:
         return
-    with st.expander("تعديل عدة صفوف", expanded=False):
-        st.caption("حدّد الصفوف، اكتب قيمة واحدة، ثم أكّد بعد ظهور القائمة.")
+    with st.expander(_t("تعديل عدة صفوف", "Edit several rows"), expanded=False):
+        st.caption(_t("حدّد الصفوف، اكتب قيمة واحدة، ثم أكّد بعد ظهور القائمة.", "Select the rows, type one value, then confirm once the list shows."))
         records = [
             {
                 "الصفحة": int(item["page"]),
                 "اللوحة": item["plate"],
-                "الحقل": _FIELD_LABELS.get(item["field"], item["field"]),
+                "الحقل": _field_label(item["field"]),
                 "القيمة": blank_text(item.get("value")),
-                "السبب": item["reason"],
+                "السبب": _shown(item["reason"]),
             }
             for item in items
         ]
@@ -2921,21 +3045,21 @@ def _bulk_panel(result: dict, items: list[dict]) -> None:
             width="stretch",
             height=280,
             num_rows="fixed",
-            column_config={
-                "تحديد": st.column_config.CheckboxColumn("تحديد"),
-                "القيمة": st.column_config.TextColumn("القيمة", disabled=True),
-            },
+            column_config=_headings(frame, {
+                "تحديد": st.column_config.CheckboxColumn(_t("تحديد", "Select")),
+                "القيمة": st.column_config.TextColumn(_t("القيمة", "Value"), disabled=True),
+            }),
             key=f"bulk_editor_{result.get('revision', 0)}",
         )
-        new_value = st.text_input("القيمة لكل الصفوف المحددة", key=f"bulk_value_{result.get('revision', 0)}")
-        if st.button("عرض الصفوف المحددة", key="bulk_preview"):
+        new_value = st.text_input(_t("القيمة لكل الصفوف المحددة", "Value for every selected row"), key=f"bulk_value_{result.get('revision', 0)}")
+        if st.button(_t("عرض الصفوف المحددة", "Show the selected rows"), key="bulk_preview"):
             chosen = []
             flags = edited["تحديد"].tolist() if edited is not None and "تحديد" in edited.columns else []
             for flag, item in zip(flags, items):
                 if flag is True or str(flag).strip().lower() in {"true", "1", "yes"}:
                     chosen.append(item)
             if not chosen or not blank_text(new_value):
-                st.warning("حدّد صفاً واحداً على الأقل واكتب القيمة.")
+                st.warning(_t("حدّد صفاً واحداً على الأقل واكتب القيمة.", "Select at least one row and type the value."))
             else:
                 result["bulk_pending"] = [
                     {
@@ -2960,26 +3084,26 @@ def _bulk_panel(result: dict, items: list[dict]) -> None:
                     {
                         "الصفحة": item["page"],
                         "اللوحة": item["plate"],
-                        "الحقل": _FIELD_LABELS.get(item["field"], item["field"]),
+                        "الحقل": _field_label(item["field"]),
                         "قبل": blank_text(item["before"]),
                         "بعد": blank_text(item["after"]),
                     }
                     for item in pending
                 ]
             ).fillna("").astype(str)
-            st.caption(f"تعديل {ui_text(len(pending))} خلية. كل خلية بصورتها.")
+            st.caption(_t(f"تعديل {ui_text(len(pending))} خلية. كل خلية بصورتها.", f"Changing {ui_text(len(pending))} cells. Each cell with its picture."))
             with st.container(height=560):
                 for item in pending:
                     _big(_card_header(item), 20)
                     image = _card_image(result, item)
                     if image:
                         st.image(image, width="stretch")
-                    st.caption(f"{ui_text(item.get('before')) or 'فارغة'} ← {ui_text(item.get('after'))}")
+                    st.caption(f"{ui_text(item.get('before')) or _empty_word()} {_t('←', '→')} {ui_text(item.get('after'))}")
             yes_col, no_col, undo_col = st.columns(3)
             with yes_col:
-                confirm = st.button("تأكيد التعديل", type="primary", key="bulk_confirm", width="stretch")
+                confirm = st.button(_t("تأكيد التعديل", "Confirm the change"), type="primary", key="bulk_confirm", width="stretch")
             with no_col:
-                cancel = st.button("إلغاء", key="bulk_cancel", width="stretch")
+                cancel = st.button(_t("إلغاء", "Cancel"), key="bulk_cancel", width="stretch")
             if confirm:
                 started = time.perf_counter()
                 written = _write_cells(
@@ -2996,7 +3120,7 @@ def _bulk_panel(result: dict, items: list[dict]) -> None:
                 st.session_state[_EXCEL_RESULT] = result
                 _rerun_review()
             with undo_col:
-                if result.get("undo") and st.button("تراجع", key="bulk_undo", width="stretch"):
+                if result.get("undo") and st.button(_t("تراجع", "Undo"), key="bulk_undo", width="stretch"):
                     _undo_last(result)
                     result["bulk_pending"] = []
                     st.session_state[_EXCEL_RESULT] = result
@@ -3102,8 +3226,8 @@ def _download_excel(result: dict) -> None:
             key="excel_download",
         )
         return
-    if st.button("تجهيز ملف الإكسل للتنزيل", type="primary", width="stretch", key="excel_prepare"):
-        with st.spinner("جارٍ بناء ملف الإكسل…"):
+    if st.button(_t("تجهيز ملف الإكسل للتنزيل", "Prepare the Excel file for download"), type="primary", width="stretch", key="excel_prepare"):
+        with st.spinner(_t("جارٍ بناء ملف الإكسل…", "Building the Excel file…")):
             build()
         _rerun_review()
 
@@ -3125,13 +3249,13 @@ _DOWNLOAD_TAKES_CALLABLE = _download_takes_callable()
 def _timing_rows(events: list[dict]) -> list[tuple[str, float]]:
     """One line per page, and one line for every weak-cell retry."""
     named = {
-        "open_pdf": "فتح الملف",
-        "cache": "من الذاكرة",
-        "pages_elapsed": "قراءة الصفحات معاً",
-        "figures": "الصور",
-        "validation": "التحقق",
-        "validation_after_review": "التحقق بعد المراجعة",
-        "build_excel": "بناء ملف إكسل",
+        "open_pdf": _t("فتح الملف", "Open the file"),
+        "cache": _t("من الذاكرة", "From memory"),
+        "pages_elapsed": _t("قراءة الصفحات معاً", "Reading the pages"),
+        "figures": _t("الصور", "Pictures"),
+        "validation": _t("التحقق", "Checks"),
+        "validation_after_review": _t("التحقق بعد المراجعة", "Checks after review"),
+        "build_excel": _t("بناء ملف إكسل", "Build the Excel file"),
     }
     head: list[tuple[str, float]] = []
     tail: list[tuple[str, float]] = []
@@ -3165,17 +3289,17 @@ def _timing_rows(events: list[dict]) -> list[tuple[str, float]]:
     body: list[tuple[str, float]] = []
     for page in sorted(pages, key=lambda item: int(item) if str(item).isdigit() else 0):
         info = pages[page]
-        body.append((f"صفحة {page}: قراءة", info.get("ocr", 0)))
+        body.append((_t(f"صفحة {page}: قراءة", f"Page {page}: reading"), info.get("ocr", 0)))
         if info.get("plate") or info.get("color"):
-            body.append((f"صفحة {page}: عمود اللوحة واللون", round(info.get("plate", 0) + info.get("color", 0), 2)))
+            body.append((_t(f"صفحة {page}: عمود اللوحة واللون", f"Page {page}: plate and colour columns"), round(info.get("plate", 0) + info.get("color", 0), 2)))
         if "arabic" in info:
-            body.append((f"صفحة {page}: الصنع واللون", info.get("arabic", 0)))
+            body.append((_t(f"صفحة {page}: الصنع واللون", f"Page {page}: make and colour"), info.get("arabic", 0)))
     if retry_n:
-        body.append((f"إعادة خلايا ضعيفة ({retry_n})", round(retry, 2)))
+        body.append((_t(f"إعادة خلايا ضعيفة ({retry_n})", f"Weak cells read again ({retry_n})"), round(retry, 2)))
     if second_n:
-        body.append((f"المحرك الثاني على خلايا ضعيفة ({second_n})", round(second, 2)))
+        body.append((_t(f"المحرك الثاني على خلايا ضعيفة ({second_n})", f"Second engine on weak cells ({second_n})"), round(second, 2)))
     if ladder_n:
-        body.append((f"تباين وتصحيح الميل ({ladder_n})", round(ladder, 2)))
+        body.append((_t(f"تباين وتصحيح الميل ({ladder_n})", f"Contrast and deskew ({ladder_n})"), round(ladder, 2)))
     return head + body + tail
 
 
@@ -3183,7 +3307,7 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
     """Tools that are not part of the normal review."""
     with st.expander(_t("متقدم", "Advanced"), expanded=False):
         developer = st.checkbox(
-            "ملف المطوّر: أوراق المصدر والصفوف المستبعدة",
+            _t("ملف المطوّر: أوراق المصدر والصفوف المستبعدة", "Developer file: source sheets and excluded rows"),
             value=bool(result.get("developer")),
             key="excel_developer",
         )
@@ -3193,13 +3317,13 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
             _rerun_review()
         timings = list(result.get("timings") or [])
         if timings:
-            st.caption("أوقات آخر استخراج بالثواني. قراءة الصفحات معاً هي الانتظار، ومجموع الصفحات قد يكون أكبر لأن العمل يتداخل.")
-            st.dataframe(pd.DataFrame(_timing_rows(timings), columns=["المرحلة", "ثوانٍ"]), hide_index=True, width="stretch", height=280)
+            st.caption(_t("أوقات آخر استخراج بالثواني. قراءة الصفحات معاً هي الانتظار، ومجموع الصفحات قد يكون أكبر لأن العمل يتداخل.", "Times of the last extraction in seconds. Reading the pages is the wait; the page total can be larger because the work overlaps."))
+            st.dataframe(pd.DataFrame(_timing_rows(timings), columns=[_t("المرحلة", "Step"), _t("ثوانٍ", "Seconds")]), hide_index=True, width="stretch", height=280)
         columns = list(result.get("columns") or [])
         rows = list(result.get("rows") or [])
         pages = list(result.get("page_numbers") or [])
-        st.caption("ملء من الأعلى: ينسخ الصنع أو اللون الفارغ من أقرب صف أعلاه في الصفحة نفسها.")
-        if st.button("ملء من الأعلى", key="excel_fill_above_view"):
+        st.caption(_t("ملء من الأعلى: ينسخ الصنع أو اللون الفارغ من أقرب صف أعلاه في الصفحة نفسها.", "Fill from above: copies an empty make or colour from the nearest row above on the same page."))
+        if st.button(_t("ملء من الأعلى", "Fill from above"), key="excel_fill_above_view"):
             started = time.perf_counter()
             before = [list(row) for row in rows]
             updated, _changed = fill_blank_fields_from_above(columns, rows, pages, ["make", "color"], None)
@@ -3211,8 +3335,8 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
             _mark_action(result, started, edits)
             st.session_state[_EXCEL_RESULT] = result
             _rerun_review()
-        st.caption("تصحيح التواريخ: يوحّد التاريخ المكتمل إلى YYYY-MM-DD ولا يخترع سنة ولا يبدّل تاريخاً خاطئاً.")
-        if st.button("تصحيح التواريخ", key="excel_normalize_dates"):
+        st.caption(_t("تصحيح التواريخ: يوحّد التاريخ المكتمل إلى YYYY-MM-DD ولا يخترع سنة ولا يبدّل تاريخاً خاطئاً.", "Fix dates: writes complete dates as YYYY-MM-DD; it never invents a year or changes a wrong date."))
+        if st.button(_t("تصحيح التواريخ", "Fix dates"), key="excel_normalize_dates"):
             started = time.perf_counter()
             before = [list(row) for row in rows]
             updated, _changed = normalize_edited_dates(columns, rows, None)
@@ -3224,18 +3348,18 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
             _mark_action(result, started, edits)
             st.session_state[_EXCEL_RESULT] = result
             _rerun_review()
-        st.caption("إعادة قراءة صفحة: تعيد استخراج صفحة واحدة فقط، وتترك باقي الصفحات.")
+        st.caption(_t("إعادة قراءة صفحة: تعيد استخراج صفحة واحدة فقط، وتترك باقي الصفحات.", "Re-read a page: reads one page again and leaves the others."))
         page_count = int(result.get("page_count") or 0) or max(pages or [1])
         mode = st.selectbox(
-            "طريقة القراءة",
+            _t("طريقة القراءة", "Reading method"),
             [code for code, _label in _EXCEL_MODES],
-            format_func=lambda code: dict(_EXCEL_MODES)[code],
-            key="excel_mode_advanced",
+            format_func=lambda code: _t(dict(_EXCEL_MODES)[code], _EXCEL_MODES_EN[code]),
+            key=_wkey("excel_mode_advanced"),
         )
-        st.caption("تلقائي يختار الطريقة. شبكة الخطوط للجداول المرسومة. إحداثيات الكلمات عندما تبهت الخطوط. مسح ضوئي للصفحة المصورة.")
-        rescan_page = st.selectbox("الصفحة", list(range(1, int(page_count) + 1)), key="excel_rescan_page")
-        if st.button("إعادة قراءة الصفحة", key="excel_rescan", disabled=not result.get("pdf")):
-            with st.status(f"إعادة قراءة الصفحة {rescan_page}...", expanded=True) as status_box:
+        st.caption(_t("تلقائي يختار الطريقة. شبكة الخطوط للجداول المرسومة. إحداثيات الكلمات عندما تبهت الخطوط. مسح ضوئي للصفحة المصورة.", "Auto picks the method. Ruled grid for drawn tables. Word positions when the lines are faint. Scan for a scanned page."))
+        rescan_page = st.selectbox(_t("الصفحة", "Page"), list(range(1, int(page_count) + 1)), key="excel_rescan_page")
+        if st.button(_t("إعادة قراءة الصفحة", "Re-read the page"), key="excel_rescan", disabled=not result.get("pdf")):
+            with st.status(_t(f"إعادة قراءة الصفحة {rescan_page}...", f"Reading page {rescan_page} again..."), expanded=True) as status_box:
                 try:
                     _rescan_excel_page(result, int(rescan_page), str(mode))
                 except (ExcelError, ValueError) as exc:
@@ -3246,45 +3370,48 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
                     return
                 result.pop("review_cache", None)
                 result["dirty"] = True
-                status_box.update(label=f"اكتملت قراءة الصفحة {rescan_page}. الملف يُبنى عند التنزيل.", state="complete", expanded=False)
+                status_box.update(label=_t(f"اكتملت قراءة الصفحة {rescan_page}. الملف يُبنى عند التنزيل.", f"Page {rescan_page} read again. The file is built when you download it."), state="complete", expanded=False)
             st.session_state[_EXCEL_RESULT] = result
             _rerun_review()
         _data, _data_pages, excluded, excluded_pages = partition_rows(columns, rows, pages)
-        st.caption("صفوف مستبعدة: ترويسات وفراغات لا تُحسب ضمن المركبات.")
+        st.caption(_t("صفوف مستبعدة: ترويسات وفراغات لا تُحسب ضمن المركبات.", "Excluded rows: headers and gaps not counted as vehicles."))
         if excluded:
             excluded_frame = pd.DataFrame(
                 [[blank_text(cell) for cell in list(row) + [""] * max(0, len(columns) - len(row))][: len(columns)] for row in excluded],
                 columns=columns,
             )
             excluded_frame.insert(0, "الصفحة", excluded_pages)
-            st.dataframe(excluded_frame.fillna("").astype(str), width="stretch", hide_index=True, height=220)
+            st.dataframe(excluded_frame.fillna("").astype(str), width="stretch", hide_index=True, height=220, column_config=_headings(excluded_frame))
         else:
-            st.caption("لا توجد صفوف مستبعدة.")
+            st.caption(_t("لا توجد صفوف مستبعدة.", "No excluded rows."))
         _offer_vision(result, items)
         st.caption(
-            f"مكتبة الأشكال: {crop_library_count()} شكلاً أكده المراجع. تبقى على هذا الجهاز، وتُستخدم عندما يقل تكرار القراءة عن 8."
+            _t(
+                f"مكتبة الأشكال: {crop_library_count()} شكلاً أكده المراجع. تبقى على هذا الجهاز، وتُستخدم عندما يقل تكرار القراءة عن 8.",
+                f"Shape library: {crop_library_count()} shapes confirmed by the reviewer. Kept on this computer and used when a reading repeats fewer than 8 times.",
+            )
         )
         st.download_button(
-            "تصدير مكتبة الأشكال",
+            _t("تصدير مكتبة الأشكال", "Export the shape library"),
             export_crop_library(),
             file_name="learned_crops.zip",
             mime="application/zip",
             key="excel_crop_library_download",
         )
-        if st.button("حذف مكتبة الأشكال", key="excel_crop_library_delete"):
+        if st.button(_t("حذف مكتبة الأشكال", "Delete the shape library"), key="excel_crop_library_delete"):
             clear_crop_library()
-            st.caption("حُذفت مكتبة الأشكال.")
-        st.caption("القاموس: يحفظ تصحيحاً لإعادة استخدامه في ملف لاحق.")
+            st.caption(_t("حُذفت مكتبة الأشكال.", "The shape library was deleted."))
+        st.caption(_t("القاموس: يحفظ تصحيحاً لإعادة استخدامه في ملف لاحق.", "Dictionary: keeps a correction to reuse in a later file."))
         learned = load_corrections()
         learned_bytes = json.dumps(learned, ensure_ascii=False, indent=2).encode("utf-8")
         st.download_button(
-            "تصدير القاموس",
+            _t("تصدير القاموس", "Export the dictionary"),
             learned_bytes,
             file_name="learned_corrections.json",
             mime="application/json",
             key="excel_dictionary_download",
         )
-        uploaded = st.file_uploader("استيراد القاموس", type=["json"], key="learned_import")
+        uploaded = st.file_uploader(_t("استيراد القاموس", "Import the dictionary"), type=["json"], key="learned_import")
         if uploaded is not None:
             token = uploaded.getvalue()
             if st.session_state.get("learned_token") != token:
@@ -3297,9 +3424,9 @@ def _advanced_excel(result: dict, items: list[dict]) -> None:
                                 merged.setdefault(str(field), {}).update({str(key): str(value) for key, value in pairs.items()})
                         save_corrections(merged)
                         st.session_state["learned_token"] = token
-                        st.caption("تم دمج القاموس.")
+                        st.caption(_t("تم دمج القاموس.", "The dictionary was merged."))
                 except (UnicodeDecodeError, json.JSONDecodeError):
-                    st.caption("ملف القاموس غير صالح.")
+                    st.caption(_t("ملف القاموس غير صالح.", "The dictionary file is not valid."))
     del items
 
 
@@ -3391,7 +3518,7 @@ def _language_css() -> str:
 # widget, and the choice is carried over when the language is switched.
 _TRANSLATED_WIDGETS = (
     "ui_layout", "ui_direction", "ui_password", "ui_pages", "word_tables", "word_merge",
-    "word_preserve", "word_lock_header", "word_lock_footer", "word_font", "excel_strict", "excel_mode",
+    "word_preserve", "word_lock_header", "word_lock_footer", "word_font", "excel_strict", "excel_mode", "excel_mode_advanced",
 )
 
 
@@ -3600,7 +3727,7 @@ def main() -> None:
     _language_switch()
     _header()
     if _IMPORT_ERROR is not None:
-        st.error("تعذّر تحميل أدوات التحويل. ثبّت المتطلبات ثم أعد تشغيل التطبيق: pip install -r requirements.txt")
+        st.error(_t("تعذّر تحميل أدوات التحويل. ثبّت المتطلبات ثم أعد تشغيل التطبيق: pip install -r requirements.txt", "Could not load the conversion tools. Install the requirements, then restart the app: pip install -r requirements.txt"))
         st.exception(_IMPORT_ERROR)
         return
     _render_home()
