@@ -3477,8 +3477,8 @@ def _header() -> None:
           {picture}
           <div class="brand-name">{_t("محوّل المستندات", "Document Converter")}</div>
           <div class="brand-owner">{_t("مجموعة عبد اللطيف العيسى", "Abdullatif Alissa Group")}</div>
-          <h1>{_t("ملفاتك، <em>بالصيغة اللي بدك ياها</em>", "Your files, <em>in the format you need</em>")}</h1>
-          <p class="brand-lead">{_t("حوّل أي PDF عربي أو إنجليزي مع الحفاظ على التنسيق", "Convert any Arabic or English PDF and keep its layout")}</p>
+          <h1>{_t("تحويل المستندات <em>بدقة واحترافية</em>", "Document conversion, <em>accurate and professional</em>")}</h1>
+          <p class="brand-lead">{_t("تحويل ملفات PDF العربية والإنجليزية إلى Word وExcel وPowerPoint مع الحفاظ على التنسيق الأصلي", "Convert Arabic and English PDF files to Word, Excel and PowerPoint while keeping the original layout")}</p>
           <div class="brand-rule"></div>
         </section>
         """,
