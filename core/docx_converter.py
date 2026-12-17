@@ -8134,6 +8134,60 @@ def write_word_build(build: WordBuild, docx_path: str | Path) -> dict:
         _FONT.reset(font_token)
 
 
+_DIGIT = r"[0-9\u0660-\u0669\u06F0-\u06F9]"
+# A date or a number with separators: 1442/4/11, 2026-12-10, 1.5, 10:30.
+_SEPARATED_NUMBER = re.compile(rf"{_DIGIT}+(?:[/\-.:\u060C]{_DIGIT}+)+")
+
+
+def _numbers_left_to_right(word) -> None:
+    """
+    Dates and numbers with separators as left-to-right runs of their own.
+
+    In a run marked right to left, Word lays a date out from the right:
+    "1442/4/11" is shown 11/4/1442, the other way round from the PDF. Cut
+    out of the run and not marked right to left, the number is drawn as it
+    was printed. The letters and their order in the file do not change.
+    """
+    parts = [word.part]
+    for section in word.sections:
+        for hf in (section.header, section.footer, section.first_page_header, section.first_page_footer):
+            try:
+                if not hf.is_linked_to_previous:
+                    parts.append(hf.part)
+            except Exception:
+                continue
+    seen = set()
+    for part in parts:
+        if id(part) in seen:
+            continue
+        seen.add(id(part))
+        for run in list(part.element.iter(qn("w:r"))):
+            props = run.find(qn("w:rPr"))
+            if props is None or props.find(qn("w:rtl")) is None:
+                continue
+            texts = run.findall(qn("w:t"))
+            if len(texts) != 1 or len(run) != 2:
+                continue
+            text = texts[0].text or ""
+            if not _SEPARATED_NUMBER.search(text):
+                continue
+            pieces = [piece for piece in re.split(f"({_SEPARATED_NUMBER.pattern})", text) if piece]
+            anchor = run
+            for piece in pieces:
+                clone = copy.deepcopy(run)
+                clone.find(qn("w:t")).text = piece
+                clone.find(qn("w:t")).set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                if _SEPARATED_NUMBER.fullmatch(piece):
+                    clone_props = clone.find(qn("w:rPr"))
+                    for tag in ("w:rtl", "w:cs"):
+                        node = clone_props.find(qn(tag))
+                        if node is not None:
+                            clone_props.remove(node)
+                anchor.addnext(clone)
+                anchor = clone
+            run.getparent().remove(run)
+
+
 def _set_default_font(word, family: str) -> None:
     """The Normal style and the document defaults use `family` for every script."""
     if not family:
@@ -8305,6 +8359,10 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
                 _write_page(word, blocks, frame_w, frame_h, counts)
             counts["pages"] += 1
         _collapse_section_breaks(word)
+        try:
+            _numbers_left_to_right(word)
+        except Exception:
+            pass
         word.save(output)
     finally:
         _DIRECTION.reset(direction_token)

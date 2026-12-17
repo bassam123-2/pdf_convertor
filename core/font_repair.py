@@ -139,16 +139,66 @@ def _glyph_text(font) -> dict[str, str]:
                             changed = True
         if not changed:
             break
+    for name in _kashida_glyphs(font, text):
+        text[name] = KASHIDA
     return text
+
+
+# A justification stretch: a bar Word puts between joined letters to fill a
+# line. It is no letter, so a repaired line leaves it out.
+KASHIDA = "\x00kashida"
+
+
+def _kashida_glyphs(font, text: dict[str, str]) -> list[str]:
+    """Glyphs with no letter that are a bar on the tatweel's band (a stretch)."""
+    from fontTools.pens.recordingPen import DecomposingRecordingPen
+
+    try:
+        cmap = font.getBestCmap() or {}
+        tatweel = cmap.get(0x0640)
+        if not tatweel:
+            return []
+        glyphs = font.getGlyphSet()
+
+        def band(name):
+            pen = DecomposingRecordingPen(glyphs)
+            glyphs[name].draw(pen)
+            points = [point for _op, args in pen.value for point in args]
+            if len(pen.value) != 5 or len(points) != 4:
+                return None
+            ys = sorted({round(y) for _x, y in points})
+            return tuple(ys) if len(ys) == 2 else None
+
+        target = band(tatweel)
+        if target is None:
+            return []
+        return [name for name in font.getGlyphOrder() if name not in text and name != tatweel and band(name) == target]
+    except Exception:
+        return []
+
+
+# One glyph draws both the Persian and the Arabic yeh and kaf; an Arabic
+# document means the Arabic letters.
+# Persian forms of Arabic letters. The Persian yeh has no dots when it stands
+# alone or ends a word, so there it is the Arabic alef maksura, and only its
+# joining forms (initial and medial) are the dotted yeh.
+_ARABIC_FORMS = {"\u06CC": "\u0649", "\u06A9": "\u0643", "\u06BE": "\u0647"}
+_JOINING_YEH = {"\uFBFE", "\uFBFF"}
+
+
+def _arabic_letters(text: str) -> str:
+    return "".join(_ARABIC_FORMS.get(char, char) for char in text)
 
 
 def _fold(char: str) -> str:
     import unicodedata
 
+    if char in _JOINING_YEH:
+        return "\u064A"
     if "\uFB50" <= char <= "\uFDFF" or "\uFE70" <= char <= "\uFEFF":
         folded = unicodedata.normalize("NFKC", char)
-        return folded or char
-    return char
+        return _ARABIC_FORMS.get(folded, folded) or char
+    return _ARABIC_FORMS.get(char, char)
 
 
 def _core_arabic(text: str) -> bool:
@@ -375,7 +425,19 @@ def embedded_map(document: fitz.Document, xref: int, pdf_name: str) -> EmbeddedM
     except Exception:
         return None
     best: EmbeddedMap | None = None
-    for path, index in _candidates(pdf_name):
+    candidates = list(_candidates(pdf_name))
+    # A PDF may name a font one way while the font file carries another name:
+    # Word 2013 writes "Arabic Transparent,Bold" for glyphs that are Arial
+    # Bold's. The file's own PostScript and full names find it too.
+    try:
+        own = [font["name"].getDebugName(number) or "" for number in (6, 4, 1)]
+    except Exception:
+        own = []
+    for name in own:
+        for item in _candidates(name) if name else []:
+            if item not in candidates:
+                candidates.append(item)
+    for path, index in candidates:
         reference = _reference(path, index)
         if reference is None:
             continue
@@ -388,12 +450,19 @@ def embedded_map(document: fitz.Document, xref: int, pdf_name: str) -> EmbeddedM
                 near = _near_match(reference, key)
                 if near:
                     letters[gid] = near
+                else:
+                    # The subset kept the glyph's standard name (uni0649 for
+                    # the alef maksura): the name says which letter it is.
+                    named = re.fullmatch(r"uni([0-9A-F]{4})", name or "")
+                    if named and _ARABIC.match(chr(int(named.group(1), 16))):
+                        letters[gid] = _fold(chr(int(named.group(1), 16)))
             elif key is None and gid and float(metrics.get(name, (0, 0))[0]) > units * 0.1:
                 # Nothing drawn but the pen moves on: a space.
                 letters[gid] = " "
         drawn = sum(1 for name in order if name in keys)
         if drawn and len(letters) >= max(3, drawn * 0.6) and (best is None or len(letters) > best.matched):
             advances = {gid: float(metrics.get(name, (0, 0))[0]) for gid, name in enumerate(order)}
+            letters = {gid: _arabic_letters(text) for gid, text in letters.items()}
             best = EmbeddedMap(pdf_name, letters, advances, units, len(letters), path)
     _EMBEDDED[marker] = best
     if len(_BY_CONTENT) > 64:
@@ -690,6 +759,24 @@ def repaired_traces(page: fitz.Page, traces: list[dict]) -> list[dict]:
     broken = set(by_font)
     if not broken:
         return traces
+    # A font the page holds once, whose stored letters disagree with its
+    # shapes across the page, is broken as a whole: Word 2013 wrote
+    # "الشرة أ" for الشركة, Arabic letters stored for other Arabic shapes.
+    # Each line alone may agree more than half the time by chance.
+    whole: set[str] = set()
+    for key, items in by_font.items():
+        if len(maps.get(key) or []) != 1:
+            continue
+        agree = known = 0
+        for trace in items:
+            if _width_share(maps[key][0], trace) < 0.9:
+                break
+            a, k = _agreement(maps[key][0], trace)
+            agree += a
+            known += k
+        else:
+            if known >= 30 and agree < known * 0.85:
+                whole.add(key)
     # First the traces long enough to name their subset on their own.
     decided: dict[int, tuple[EmbeddedMap | None, bool]] = {}
     anchors: list[tuple[str, float, float, EmbeddedMap, bool]] = []
@@ -698,6 +785,9 @@ def repaired_traces(page: fitz.Page, traces: list[dict]) -> list[dict]:
         if key not in broken or int(trace.get("type") or 0) != 0:
             continue
         glyphs = [raw for raw in trace.get("chars") or [] if int(raw[1]) >= 0 and not chr(int(raw[0])).isspace()]
+        if key in whole:
+            decided[index] = (maps[key][0], False)
+            continue
         chosen, healthy = _choose(maps[key], trace)
         decided[index] = (chosen, healthy)
         if chosen is not None and len(glyphs) >= 3:
@@ -759,6 +849,22 @@ def repaired_traces(page: fitz.Page, traces: list[dict]) -> list[dict]:
                 continue
             letters = chosen.letters.get(gid)
             stored = _fold(chr(int(raw[0])))
+            if letters == KASHIDA:
+                if not healthy:
+                    # The bar is dropped; the letter before it takes its room,
+                    # so no gap opens in the word ("حص ر" for حصر).
+                    changed = True
+                    if chars:
+                        last = chars[-1]
+                        box = raw[3]
+                        merged = (min(float(last[3][0]), float(box[0])), min(float(last[3][1]), float(box[1])),
+                                  max(float(last[3][2]), float(box[2])), max(float(last[3][3]), float(box[3])))
+                        chars[-1] = (last[0], last[1], last[2], merged)
+                    continue
+                letters = None
+            if letters == "\u064a" and stored == "\u0649":
+                # A dotless final yeh is drawn by the alef maksura glyph too.
+                letters = None
             # In a healthy font only a glyph with no real letter stored (U+FFFD,
             # a control code, a private-use or foreign-script code) is replaced,
             # or an Arabic shape stored as a digit, Latin letter or symbol.

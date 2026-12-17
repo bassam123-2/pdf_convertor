@@ -53,3 +53,28 @@ def test_numbers_with_a_point_are_not_cut():
 def test_space_on_the_right_of_a_number_reads_before_it():
     atoms = [_atom("2", 10, 15), _atom("0", 15, 20), _atom(" ", 20, 23)]
     assert "".join(atom.text for atom in _ltr_in_rtl(atoms)) == " 20"
+
+
+def _rtl(text: str, x0: float, x1: float) -> _Atom:
+    return _Atom(text, x0, 0.0, x1, 10.0, x0, 8.0, 1, 10.0, False)
+
+
+def test_arabic_indic_number_keeps_its_digit_order():
+    # Painted left to right "(٣٦/م)": the decree is م/٣٦, read from the
+    # number's left end. Turned round with the letters it became ٦٣.
+    atoms = [_atom(")", 10, 13), _rtl("٣", 13, 18), _rtl("٦", 18, 23), _atom("/", 23, 26), _rtl("م", 26, 32), _atom("(", 32, 35)]
+    atoms.append(_rtl("رقم", 40, 60))
+    assert _rtl_from_visual(atoms).replace(" ", "") == "رقم(م/٣٦)"
+
+
+def test_digits_of_two_levels_stay_one_number():
+    atoms = [_atom(c, 10 + 5 * i, 15 + 5 * i) for i, c in enumerate("202")] + [_rtl("٦", 25, 30), _atom(" ", 30, 34)]
+    atoms.append(_rtl("العام", 40, 60))
+    assert _rtl_from_visual(atoms).split() == ["العام", "202٦"]
+
+
+def test_marks_around_an_english_word_stay_with_the_arabic():
+    atoms = [_atom(" ", 5, 7), _atom(")", 7, 10)] + [_atom(c, 10 + 5 * i, 15 + 5 * i) for i, c in enumerate("CFC")]
+    atoms += [_atom("(", 25, 28), _atom(" ", 28, 30), _atom(":", 30, 32), _rtl("الإلكتروني", 32, 80)]
+    atoms.insert(0, _rtl("في", 0, 5))
+    assert _rtl_from_visual(atoms) == "الإلكتروني: (CFC) في"

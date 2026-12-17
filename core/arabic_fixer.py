@@ -228,6 +228,79 @@ def _leader_parts(group: list[_Atom]) -> list[list[_Atom]]:
     return parts
 
 
+_DIGITS = set("0123456789\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669"
+              "\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9")
+
+
+def _is_digit(atom: _Atom) -> bool:
+    text = atom.text.strip()
+    return bool(text) and all(char in _DIGITS for char in text)
+
+
+def _level_runs(ordered: list[_Atom]) -> list[tuple[bool, list[_Atom]]]:
+    """
+    Glyphs in painted order, grouped by direction. Digits that touch stay
+    one number even when the PDF gave them different levels: "202" and "٦"
+    painted side by side are 202٦, not ٦202.
+    """
+    runs: list[tuple[bool, list[_Atom]]] = []
+    for atom in ordered:
+        odd = atom.level % 2 == 1
+        if runs and _is_digit(atom) and _is_digit(runs[-1][1][-1]):
+            last = runs[-1][1][-1]
+            if atom.x0 - last.x1 <= max(1.5, float(atom.size or 10.0) * 0.25):
+                runs[-1][1].append(atom)
+                continue
+        if runs and runs[-1][0] == odd:
+            runs[-1][1].append(atom)
+        else:
+            runs.append((odd, [atom]))
+    return runs
+
+
+def _peel_neutrals(runs: list[tuple[bool, list[_Atom]]]) -> list[tuple[bool, list[_Atom]]]:
+    """
+    In a right-to-left line, the spaces and marks at the two ends of an
+    English run (a colon, a bracket) belong to the Arabic around it. Read
+    with the English word, "الإلكتروني: (CFC@SAMA.GOV.SA)" became
+    "الإلكتروني(CFC@SAMA.GOV.SA) :". Only runs with Latin letters are cut.
+    """
+    out: list[tuple[bool, list[_Atom]]] = []
+    for odd, group in runs:
+        if odd or not any(re.search(r"[A-Za-z]", atom.text) for atom in group):
+            out.append((odd, group))
+            continue
+        strong = [index for index, atom in enumerate(group) if any(char.isalnum() for char in atom.text)]
+        first, last = strong[0], strong[-1]
+        if group[:first]:
+            out.append((True, group[:first]))
+        out.append((odd, group[first : last + 1]))
+        if group[last + 1 :]:
+            out.append((True, group[last + 1 :]))
+    return out
+
+
+def _reversed_keeping_numbers(group: list[_Atom]) -> list[_Atom]:
+    """
+    A right-to-left run in reading order. A number inside it is still read
+    from its left end, Arabic-Indic digits too: reversed with the letters,
+    the digits of (م/٣٦) became (م/٦٣).
+    """
+    out: list[_Atom] = []
+    digits: list[_Atom] = []
+    for atom in reversed(group):
+        if _is_digit(atom):
+            digits.append(atom)
+            continue
+        if digits:
+            out.extend(reversed(digits))
+            digits = []
+        out.append(atom)
+    if digits:
+        out.extend(reversed(digits))
+    return out
+
+
 def _standalone_text(text: str) -> str:
     """A list number painted "-1" on the right of an Arabic line is read "1-"."""
     found = _LIST_MARK.match(text)
@@ -247,16 +320,12 @@ def _rtl_from_visual(atoms: list[_Atom]) -> str:
     is where an Arabic sentence starts.
     """
     ordered = sorted(atoms, key=lambda atom: (atom.x0, atom.origin_x))
-    runs: list[tuple[bool, list[_Atom]]] = []
-    for atom in ordered:
-        odd = atom.level % 2 == 1
-        if runs and runs[-1][0] == odd:
-            runs[-1][1].append(atom)
-        else:
-            runs.append((odd, [atom]))
+    runs = _level_runs(ordered)
+    if any(odd for odd, _group in runs):
+        runs = _peel_neutrals(runs)
     pieces: list[tuple[bool, str, bool]] = []
     for odd, group, alone in _split_wide_gaps(runs):
-        sequence = list(reversed(group)) if odd else _ltr_in_rtl(list(group))
+        sequence = _reversed_keeping_numbers(group) if odd else _ltr_in_rtl(list(group))
         text = "".join(atom.text for atom in sequence)
         if not odd:
             text = _unmirror_latin(text)
@@ -619,23 +688,18 @@ def _logical_pieces(atoms: list[_Atom], ltr_base: bool = False) -> tuple[list[tu
     ordered = sorted(prepared, key=lambda atom: (atom.x0, atom.origin_x))
     if not any(atom.level % 2 == 1 for atom in prepared):
         return [(atom, atom.text) for atom in ordered], False
-    runs: list[tuple[bool, list[_Atom]]] = []
-    for atom in ordered:
-        odd = atom.level % 2 == 1
-        if runs and runs[-1][0] == odd:
-            runs[-1][1].append(atom)
-        else:
-            runs.append((odd, [atom]))
+    runs = _level_runs(ordered)
     if ltr_base:
         flat: list[tuple[_Atom, str]] = []
         for odd, group in runs:
-            sequence = list(reversed(group)) if odd else list(group)
+            sequence = _reversed_keeping_numbers(group) if odd else list(group)
             flat.extend((atom, atom.text) for atom in sequence)
         return flat, False
+    runs = _peel_neutrals(runs)
     pieces: list[tuple[bool, list[tuple[_Atom, str]]]] = []
     alone_flags: list[bool] = []
     for odd, group, alone in _split_wide_gaps(runs):
-        sequence = list(reversed(group)) if odd else list(group)
+        sequence = _reversed_keeping_numbers(group) if odd else list(group)
         if not odd:
             sequence = _ltr_in_rtl(sequence)
         items = [(atom, atom.text) for atom in sequence]
