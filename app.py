@@ -586,7 +586,7 @@ def _fail(status, exc: BaseException, unexpected: bool = False) -> None:
     st.error(_arabic_error(exc))
 
 
-def _run_word(uploaded, password: str, options: WordOptions) -> None:
+def _run_word(uploaded, password: str, options: WordOptions, verify: bool = False) -> None:
     with st.status(_t("جارٍ استخراج النص والفقرات...", "Reading the text and paragraphs..."), expanded=False) as status:
         try:
             payload, counts, build = _convert_word(uploaded.getvalue(), uploaded.name, password, options)
@@ -605,8 +605,158 @@ def _run_word(uploaded, password: str, options: WordOptions) -> None:
         "pdf": uploaded.getvalue(),
         "password": password or "",
         "revision": 0,
+        "options": options,
+        "filename": uploaded.name,
     }
+    if verify:
+        st.session_state[_WORD_RESULT]["verify"] = _verify_word(uploaded.getvalue(), password or "", build)
     st.toast(_t("تم إنشاء ملف وورد", "Word file ready"))
+
+
+def _verify_word(pdf_bytes: bytes, password: str, build) -> dict | None:
+    """Read each page from its picture and hold its words and numbers against the Word text."""
+    try:
+        import fitz
+
+        from core import text_verify
+    except Exception:
+        return None
+    if not text_verify.available():
+        return {"unavailable": True}
+    bar = st.progress(0.0, text=_t("جارٍ التحقق من النص بقراءة صور الصفحات…", "Checking the text against the page pictures…"))
+
+    def progress(done: int, total: int) -> None:
+        bar.progress(done / max(1, total), text=_t(f"التحقق من النص: صفحة {done} من {total}", f"Checking the text: page {done} of {total}"))
+
+    try:
+        document = fitz.open(stream=pdf_bytes, filetype="pdf")
+        if document.needs_pass:
+            document.authenticate(password)
+        verdicts = text_verify.verify_build(document, build, progress=progress)
+        document.close()
+    except Exception as exc:
+        bar.empty()
+        return {"error": str(exc)}
+    bar.empty()
+    return {"summary": text_verify.summary(verdicts), "verdicts": verdicts}
+
+
+def _reread_from_picture(result: dict, pages: list[int]) -> None:
+    """Convert again, reading the given pages from their picture (OCR) instead of their text."""
+    import dataclasses
+
+    options = dataclasses.replace(
+        result["options"],
+        picture_pages=tuple(sorted(set(result["options"].picture_pages or ()) | set(pages))),
+    )
+    with st.spinner(_t("جارٍ قراءة الصفحات من صورتها…", "Reading the pages from their picture…")):
+        try:
+            payload, counts, build = _convert_word(result["pdf"], result.get("filename") or result["name"], result.get("password") or "", options)
+        except Exception as exc:
+            st.error(_t("تعذّرت إعادة القراءة: ", "Reading again failed: ") + _clip(str(exc)))
+            return
+    result.update({"bytes": payload, "counts": counts, "build": build, "options": options})
+    result["revision"] = int(result.get("revision") or 0) + 1
+    result["verify"] = _verify_word(result["pdf"], result.get("password") or "", build)
+    result["picture_pages"] = list(options.picture_pages)
+
+
+def _verify_crop(pdf_bytes: bytes, password: str, page: int, box: tuple) -> bytes | None:
+    """The spot on the PDF page where a word was seen, with a little room around it."""
+    try:
+        import fitz
+
+        document = fitz.open(stream=pdf_bytes, filetype="pdf")
+        if document.needs_pass:
+            document.authenticate(password)
+        sheet = document[page - 1]
+        rect = fitz.Rect(box)
+        clip = fitz.Rect(rect.x0 - 60, rect.y0 - 6, rect.x1 + 60, rect.y1 + 6) & sheet.rect
+        # Mark the word itself.
+        sheet.draw_rect(rect + (-1.5, -1.5, 1.5, 1.5), color=(0.9, 0.1, 0.1), width=1.2, overlay=True)
+        shot = sheet.get_pixmap(dpi=170, clip=clip)
+        data = shot.tobytes("png")
+        document.close()
+        return data
+    except Exception:
+        return None
+
+
+def _show_verify(result: dict) -> None:
+    check = result.get("verify")
+    if not check:
+        return
+    st.markdown(f'<div class="section-label">{_t("التحقق من النص", "Text check")}</div>', unsafe_allow_html=True)
+    if check.get("unavailable"):
+        st.caption(_t("التحقق بالصورة غير متاح على هذا الجهاز (نماذج التعرف الضوئي غير موجودة).", "The picture check is not available on this computer (the OCR models are missing)."))
+        return
+    if check.get("error"):
+        st.caption(_t("تعذّر التحقق من النص: ", "The text check failed: ") + _clip(check["error"]))
+        return
+    summary = check["summary"]
+    if result.get("picture_pages"):
+        pages = ", ".join(str(item) for item in result["picture_pages"])
+        st.info(_t(
+            f"الصفحات ({pages}) قُرئت من صورتها بالتعرف الضوئي لأن نصها في الـ PDF تالف. راجعها بسرعة، فالقراءة الضوئية قد تخطئ في حرف نادراً.",
+            f"Pages ({pages}) were read from their picture with OCR, because their PDF text is broken. Skim them: OCR can rarely miss a letter.",
+        ))
+    if not summary["checked"]:
+        if result.get("picture_pages"):
+            return
+        st.caption(_t("لا يوجد نص يمكن التحقق منه في هذا الملف (صفحات مصوّرة قُرئت بالتعرف الضوئي).", "No text to check (scanned pages were already read with OCR)."))
+        return
+    numbers = summary["numbers"]
+    words = summary["words"]
+    weak = summary["weak_pages"]
+    rate = summary["rate"]
+    if weak:
+        pages = "، ".join(str(item) for item in weak) if not _en() else ", ".join(str(item) for item in weak)
+        st.error(_t(
+            f"نص الصفحات ({pages}) لا يطابق ما تُظهره صورتها. قد يكون خط الـ PDF تالفاً. لا تعتمد على هذه الصفحات قبل مراجعتها.",
+            f"The text of pages ({pages}) does not match their picture; the PDF's font may be broken. Review these pages before relying on them.",
+        ))
+        if result.get("options") is not None and st.button(
+            _t(f"أعد قراءة الصفحات ({pages}) من صورتها", f"Read pages ({pages}) again from their picture"),
+            key=f"verify_reread_{result.get('revision', 0)}",
+            type="primary",
+            icon=":material/document_scanner:",
+        ):
+            _reread_from_picture(result, weak)
+            st.rerun()
+    if numbers:
+        st.error(_t(f"أرقام تختلف عن الأصل ({len(numbers)}): راجعها قبل الاعتماد على الملف.", f"Numbers that differ from the original ({len(numbers)}): review them before relying on the file."))
+        _verify_items(result, numbers)
+    if not weak and not numbers:
+        st.success(_t(
+            f"تمت مقارنة {summary['checked']} كلمة ورقم مع صور الصفحات: {rate:.0%} متطابقة، وكل الأرقام مطابقة للأصل.",
+            f"{summary['checked']} words and numbers compared with the page pictures: {rate:.0%} agree, and every number matches the original.",
+        ))
+    else:
+        st.caption(_t(f"نسبة التطابق مع صور الصفحات: {rate:.0%} من {summary['checked']} كلمة.", f"Agreement with the page pictures: {rate:.0%} of {summary['checked']} words."))
+    if words:
+        with st.expander(_t(f"كلمات للمراجعة ({len(words)}) — قد يكون بعضها خطأ في القراءة الضوئية نفسها", f"Words to review ({len(words)}) — some may be OCR's own misreading"), expanded=not weak and len(words) <= 8):
+            _verify_items(result, words)
+
+
+def _verify_items(result: dict, items: list, limit: int = 40) -> None:
+    for item in items[:limit]:
+        left, right = st.columns([3, 2])
+        with left:
+            image = _verify_crop(result.get("pdf") or b"", result.get("password") or "", item.page, item.box)
+            if image:
+                st.image(image, width="stretch")
+        with right:
+            label = {
+                "reversed_number": _t("رقم مقلوب", "Reversed number"),
+                "number": _t("رقم مختلف", "Different number"),
+            }.get(item.kind, _t("كلمة مختلفة", "Different word"))
+            st.markdown(
+                f"**{label}** · {_t('صفحة', 'page')} {item.page}  \n"
+                f"{_t('في الصورة', 'On the page')}: `{item.seen}`  \n"
+                f"{_t('في الوورد', 'In Word')}: `{item.written or '—'}`"
+            )
+    if len(items) > limit:
+        st.caption(_t(f"و{len(items) - limit} غيرها.", f"And {len(items) - limit} more."))
 
 
 def _word_render_pdf(docx_bytes: bytes) -> tuple[bytes | None, str]:
@@ -745,6 +895,9 @@ def _show_word_result() -> None:
         with st.expander(_t("تفاصيل تقنية عن القراءة", "Technical reading details"), expanded=False):
             st.caption("\n\n".join(f"• {item}" for item in retries))
     review = list(counts.get("review") or [])
+    # A page read from its picture is not held against its broken text layer.
+    from_picture = {f"Page {number}:" for number in result.get("picture_pages") or []}
+    review = [item for item in review if not any(item.startswith(prefix) for prefix in from_picture)]
     if review:
         # Pages whose words the converter could not all match with the PDF.
         lines = []
@@ -753,6 +906,7 @@ def _show_word_result() -> None:
                 item = item.replace("Page ", "صفحة ").replace(" of its words found", " من كلماتها وُجدت").replace("check:", "راجع:")
             lines.append(f"• {item}")
         st.warning(_t("صفحات يُستحسن مراجعتها (قد تكون فيها كلمات غير دقيقة):", "Pages worth checking (some words may be wrong):") + "\n\n" + "\n".join(lines))
+    _show_verify(result)
     _word_visual_preview(result)
     st.download_button(
         _t("تنزيل ملف وورد", "Download Word file"),
@@ -3518,7 +3672,7 @@ def _language_css() -> str:
 # widget, and the choice is carried over when the language is switched.
 _TRANSLATED_WIDGETS = (
     "ui_layout", "ui_direction", "ui_password", "ui_pages", "word_tables", "word_merge",
-    "word_preserve", "word_lock_header", "word_lock_footer", "word_font", "excel_strict", "excel_mode", "excel_mode_advanced",
+    "word_preserve", "word_lock_header", "word_lock_footer", "word_verify", "word_font", "excel_strict", "excel_mode", "excel_mode_advanced",
 )
 
 
@@ -3629,6 +3783,15 @@ def _render_home() -> None:
                 preserve = st.checkbox(_t("الحفاظ على الصفحة الأولى / الغلاف كصورة", "Keep the first page / cover as a picture"), value=False, key=_wkey("word_preserve"))
                 lock_header = st.checkbox(_t("تثبيت الهيدر", "Fixed header"), value=True, key=_wkey("word_lock_header"))
                 lock_footer = st.checkbox(_t("تثبيت الفوتر", "Fixed footer"), value=True, key=_wkey("word_lock_footer"))
+                verify_text = st.checkbox(
+                    _t("التحقق من النص بقراءة صورة الصفحة (أبطأ، أدق)", "Check the text against the page picture (slower, safer)"),
+                    value=True,
+                    key=_wkey("word_verify"),
+                    help=_t(
+                        "يقرأ كل صفحة من صورتها بالتعرف الضوئي ويقارن كلماتها وأرقامها بملف الوورد، ثم يعرض أي اختلاف لتراجعه. لا يغيّر الملف.",
+                        "Reads each page from its picture with OCR and compares its words and numbers with the Word file, then lists any difference to review. It does not change the file.",
+                    ),
+                )
                 font_choice = st.selectbox(
                     _t("الخط", "Font"),
                     options=("auto", "Times New Roman", "Arial", "Calibri", "Simplified Arabic"),
@@ -3683,6 +3846,7 @@ def _render_home() -> None:
                     mode=str(layout or "editable"),
                     font=str(font_choice or ""),
                 ),
+                verify=bool(verify_text),
             )
         elif target == "pptx":
             _run_pptx(uploaded, password, "picture" if layout == "faithful" else "editable", page_spec or "")

@@ -188,6 +188,9 @@ class WordOptions:
     # borderless table cells); False pins every paragraph in a floating frame
     # at its PDF position, as earlier versions did.
     flow: bool = True
+    # Pages read from their picture (OCR) instead of their text layer: the
+    # picture check found the text layer wrong there.
+    picture_pages: tuple = ()
 
 
 def _is_faithful(options: "WordOptions") -> bool:
@@ -4330,9 +4333,13 @@ def _read_page(
     kind_out: dict,
     page_number: int,
     notes: list[str],
+    from_picture: bool = False,
 ) -> list:
     """
     Read one page, compare its layout with the PDF, and retry up to twice.
+
+    `from_picture` reads the page from its picture alone (OCR), for a page
+    whose text layer the picture check found wrong.
 
     The first reading follows the text stream. A page whose ink does not sit
     in the same bands, or a ruled page that came back without a table, is
@@ -4386,6 +4393,19 @@ def _read_page(
             if candidate not in used:
                 return candidate
         return None
+
+    if from_picture:
+        try:
+            blocks, report = attempt("ocr")
+        except Exception as exc:
+            notes.append(f"Page {page_number}: reading the page picture failed. {exc}")
+        else:
+            if blocks:
+                kind_out["kind"] = "scan"
+                notes.append(f"Page {page_number}: read from its picture, as asked.")
+                if report.get("columns") is not None:
+                    schema.columns = report["columns"]
+                return blocks
 
     readings: list[tuple[list, dict]] = []
     used: set[str] = set()
@@ -7277,6 +7297,7 @@ def _capture_page(
                 kind,
                 page_number,
                 notes,
+                from_picture=page_number in (getattr(options, "picture_pages", None) or ()),
             )
             if repair == "rtl":
                 blocks = sorted(blocks, key=lambda block: (block.bbox[1], -block.bbox[2]))
@@ -7862,7 +7883,10 @@ def read_word_build(
                             and not reason.startswith(("landscape page", "dense vector drawings with no text layer"))
                         ):
                             use_faithful = False
-                        if use_faithful:
+                        if number in (getattr(options, "picture_pages", None) or ()):
+                            # Read from its picture: the positioned reader does that.
+                            capture = _capture_page
+                        elif use_faithful:
                             capture = _capture_faithful
                         elif getattr(options, "flow", True) and not faithful_mode:
                             # A "scanned" page may be a picture of a table; the flow
@@ -7999,7 +8023,7 @@ def _read_pages_parallel(
             plan = plans.get(number)
             strategy = plan.strategy if plan is not None else "faithful"
             use_faithful = strategy in {"faithful", "broken_font"}
-            if strategy in {"scanned", "editable", "table"}:
+            if strategy in {"scanned", "editable", "table"} or number in (getattr(options, "picture_pages", None) or ()):
                 use_faithful = False
             furniture: set[tuple[str, str]] = set()
             notes: list[str] = []
