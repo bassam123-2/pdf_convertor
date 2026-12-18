@@ -183,11 +183,23 @@ def _kashida_glyphs(font, text: dict[str, str]) -> list[str]:
 # alone or ends a word, so there it is the Arabic alef maksura, and only its
 # joining forms (initial and medial) are the dotted yeh.
 _ARABIC_FORMS = {"\u06CC": "\u0649", "\u06A9": "\u0643", "\u06BE": "\u0647"}
-_JOINING_YEH = {"\uFBFE", "\uFBFF"}
+# Alef maksura's own joining forms (FBE8, FBE9) are written for Uighur; in
+# Arabic a yeh that joins on to the next letter is the dotted ي ("ريال").
+_JOINING_YEH = {"\uFBFE", "\uFBFF", "\uFBE8", "\uFBE9"}
+
+
+_YEH_JOINING_ON = re.compile("[\u06CC\u0649](?=[\u0620-\u064A\u066E-\u06D3])")
 
 
 def _arabic_letters(text: str) -> str:
-    return "".join(_ARABIC_FORMS.get(char, char) for char in text)
+    """
+    Arabic letters for Persian ones. A yeh with a letter after it in the
+    same word joins on to it, so it is the dotted ي; only a yeh that ends
+    the word is ى. The Rial sign ﷼ unfolds to ریال, which is ريال.
+    """
+    # One glyph serves the hyphen and the soft hyphen; drawn, it is a hyphen.
+    text = text.replace("\u00AD", "-")
+    return "".join(_ARABIC_FORMS.get(char, char) for char in _YEH_JOINING_ON.sub("\u064A", text))
 
 
 def _fold(char: str) -> str:
@@ -197,7 +209,7 @@ def _fold(char: str) -> str:
         return "\u064A"
     if "\uFB50" <= char <= "\uFDFF" or "\uFE70" <= char <= "\uFEFF":
         folded = unicodedata.normalize("NFKC", char)
-        return _ARABIC_FORMS.get(folded, folded) or char
+        return _arabic_letters(folded) or char
     return _ARABIC_FORMS.get(char, char)
 
 

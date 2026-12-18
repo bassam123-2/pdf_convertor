@@ -32,7 +32,7 @@ _ENGINES: dict[str, object] = {}
 _LOCK = threading.Lock()
 _MEMORY: dict[str, list] = {}
 # Change it when the reading changes (models, word joining), so old words are not reused.
-_MODEL_STAMP = b"v5-mobile-15"
+_MODEL_STAMP = b"v5-mobile-16"
 
 
 @dataclass
@@ -156,9 +156,40 @@ def _engine(language: str):
         return engine
 
 
+_INDIC = "\u0660-\u0669\u06F0-\u06F9"
+_LOOKALIKE = str.maketrans({"I": "\u0661", "l": "\u0661", "|": "\u0661", "i": "\u0661", "o": "\u0665", "O": "\u0665"})
+_INDIC_RUN = re.compile(rf"[{_INDIC}Il|ioO](?:[{_INDIC}Il|ioO.]*[{_INDIC}Il|ioO])?")
+
+
+def _indic_number(text: str) -> str:
+    """
+    An Arabic-Indic number as the picture shows it.
+
+    The Arabic zero is a small dot or diamond, which OCR reads as "."; one
+    and five look like Latin I and o. Inside a run of Arabic-Indic digits
+    (at least two real ones, no other letters) they are the digits. A lone
+    dot may be a decimal point and stays; two or more dots are zeros.
+    """
+    whole = _INDIC_RUN.fullmatch(text) is not None
+
+    def fix(match: re.Match) -> str:
+        piece = match.group(0)
+        # Two real digits, or one when the whole word is this number.
+        if len(re.findall(f"[{_INDIC}]", piece)) < (1 if whole else 2):
+            return piece
+        mapped = piece.translate(_LOOKALIKE)
+        # One dot may be a decimal point; two or more, or a dot in a number
+        # whose other digits OCR also misread, are zeros.
+        if piece.count(".") >= 2 or mapped != piece:
+            mapped = mapped.replace(".", "\u0660")
+        return mapped
+
+    return _INDIC_RUN.sub(fix, text)
+
+
 def _logical(text: str) -> str:
     """The Arabic model writes a word from its left end: turn it round."""
-    text = text.strip()
+    text = _indic_number(text.strip())
     if not _ARABIC.search(text):
         return text
     # Digit runs inside an Arabic piece were read left to right already.

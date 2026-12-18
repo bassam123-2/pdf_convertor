@@ -87,6 +87,74 @@ def _ruled_table(page: fitz.Page) -> bool:
     return any(len(getattr(table, "rows", []) or []) >= 3 for table in tables)
 
 
+def _visible_text_share(page: fitz.Page) -> float:
+    """
+    Share of the page's glyphs that are painted. A searchable scan carries
+    its OCR text invisible (render mode 3) over the picture: that page is a
+    scan, not a form with words typed on it.
+    """
+    try:
+        traces = page.get_texttrace() or []
+    except Exception:
+        return 1.0
+    total = visible = 0
+    for trace in traces:
+        count = len(trace.get("chars") or [])
+        total += count
+        if int(trace.get("type") or 0) != 3 and float(trace.get("opacity", 1.0) or 0.0) > 0.05:
+            visible += count
+    return visible / total if total else 0.0
+
+
+def _printed_page_picture(page: fitz.Page) -> bool:
+    """
+    True when the page-sized picture is a printed document of its own: a
+    form, a certificate or a letter with its words and lines in the
+    picture. A letterhead used as the background of every page is a frame
+    and a tint: the pages' text is the document, and it flows.
+    """
+    page_area = max(1.0, float(page.rect.width) * float(page.rect.height))
+    try:
+        infos = page.get_image_info(xrefs=True) or []
+    except Exception:
+        return False
+    big = [
+        info for info in infos
+        if info.get("bbox") and int(info.get("xref") or 0) > 0
+        and (info["bbox"][2] - info["bbox"][0]) * (info["bbox"][3] - info["bbox"][1]) >= page_area * 0.85
+    ]
+    if not big:
+        return False
+    xref = int(big[0]["xref"])
+    document = page.parent
+    # The same picture under other pages is a letterhead or a page frame.
+    for other in range(max(0, page.number - 3), min(len(document), page.number + 4)):
+        if other == page.number:
+            continue
+        try:
+            if any(int(item[0]) == xref for item in document[other].get_images(full=True)):
+                return False
+        except Exception:
+            continue
+    try:
+        from PIL import Image, ImageFilter
+
+        pixmap = fitz.Pixmap(document, xref)
+        if pixmap.n - pixmap.alpha > 3:
+            pixmap = fitz.Pixmap(fitz.csRGB, pixmap)
+        if pixmap.alpha:
+            pixmap = fitz.Pixmap(pixmap, 0)
+        mode = "L" if pixmap.n == 1 else "RGB"
+        picture = Image.frombytes(mode, (pixmap.width, pixmap.height), pixmap.samples).convert("L")
+        picture.thumbnail((400, 400))
+        edges = picture.filter(ImageFilter.FIND_EDGES).histogram()
+        # Print (words, ruled lines, logos) makes many sharp edges; a tint
+        # or a frame round the margin makes few.
+        return sum(edges[40:]) / max(1, sum(edges)) >= 0.12
+    except Exception:
+        return False
+
+
 def _image_coverage(page: fitz.Page) -> float:
     """Fraction of the page covered by the largest embedded image (0–1)."""
     try:
@@ -151,6 +219,28 @@ def classify_page(page: fitz.Page, default_mode: str = "faithful") -> PagePlan:
             number,
             "scanned",
             "little or no text layer; page looks like a scan or a full-page picture",
+            width,
+            height,
+            chars,
+            drawings,
+            images,
+        )
+    if (
+        chars >= 40
+        and images >= 1
+        and _image_coverage(page) >= 0.85
+        and _visible_text_share(page) >= 0.5
+        and _printed_page_picture(page)
+    ):
+        # A certificate, a filled-in form or a letter printed on its
+        # letterhead: the whole design is one picture and the filled-in
+        # words are typed over it. The picture is the page; the words sit at
+        # their places on it. Read as flowing text, the picture is lost and
+        # only scattered words are left.
+        return PagePlan(
+            number,
+            "faithful",
+            "full-page picture with text typed over it (form, certificate or letterhead)",
             width,
             height,
             chars,

@@ -524,8 +524,13 @@ def _glyph_atoms(page: fitz.Page, upright_only: bool = False) -> list[_Atom]:
                 current.x1 = max(current.x1, float(box[2]))
                 current.y1 = max(current.y1, float(box[3]))
                 continue
+            char = chr(raw[0])
+            if char == "\u00AD" and float(box[2]) - float(box[0]) > 0.3:
+                # A soft hyphen the page paints is a hyphen: Word hides a
+                # soft one, and "العيسي-رئيس" became one word.
+                char = "-"
             current = _Atom(
-                _symbol_char(chr(raw[0]), font),
+                _symbol_char(char, font),
                 float(box[0]),
                 float(box[1]),
                 float(box[2]),
@@ -7880,7 +7885,7 @@ def read_word_build(
                             and not faithful_mode
                             and getattr(options, "flow", True)
                             and strategy == "faithful"
-                            and not reason.startswith(("landscape page", "dense vector drawings with no text layer"))
+                            and not reason.startswith(("landscape page", "dense vector drawings with no text layer", "full-page picture with text typed over it"))
                         ):
                             use_faithful = False
                         if number in (getattr(options, "picture_pages", None) or ()):

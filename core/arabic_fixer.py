@@ -280,16 +280,25 @@ def _peel_neutrals(runs: list[tuple[bool, list[_Atom]]]) -> list[tuple[bool, lis
     return out
 
 
+_NUMBER_JOINS = {"/", ".", ":", ",", "-", "\u060C", "\u066B", "\u066C"}
+
+
 def _reversed_keeping_numbers(group: list[_Atom]) -> list[_Atom]:
     """
     A right-to-left run in reading order. A number inside it is still read
     from its left end, Arabic-Indic digits too: reversed with the letters,
     the digits of (م/٣٦) became (م/٦٣).
     """
+    # A separator between two digits (١٤١٤/٠٢/١٥, ٢١.١.٥) belongs to the
+    # number: taken as a mark of its own, the date came out ١٥/٠٢/١٤١٤.
+    inside: set[int] = set()
+    for index in range(1, len(group) - 1):
+        if group[index].text.strip() in _NUMBER_JOINS and _is_digit(group[index - 1]) and _is_digit(group[index + 1]):
+            inside.add(id(group[index]))
     out: list[_Atom] = []
     digits: list[_Atom] = []
     for atom in reversed(group):
-        if _is_digit(atom):
+        if _is_digit(atom) or id(atom) in inside:
             digits.append(atom)
             continue
         if digits:
@@ -383,7 +392,8 @@ def _spaced_join(parts: list[str], alone: list[bool]) -> str:
 
 
 def _clone_atom(atom: _Atom) -> _Atom:
-    return _Atom(
+    # The copy keeps the atom's kind (a word read from the picture stays one).
+    return type(atom)(
         atom.text,
         atom.x0,
         atom.y0,

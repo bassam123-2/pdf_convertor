@@ -78,3 +78,10 @@ def test_marks_around_an_english_word_stay_with_the_arabic():
     atoms += [_atom("(", 25, 28), _atom(" ", 28, 30), _atom(":", 30, 32), _rtl("الإلكتروني", 32, 80)]
     atoms.insert(0, _rtl("في", 0, 5))
     assert _rtl_from_visual(atoms) == "الإلكتروني: (CFC) في"
+
+
+def test_an_arabic_indic_date_keeps_its_parts_in_order():
+    # Drawn left to right as the page shows it: ١٤١٤/٠٢/١٥ then هـ on its left.
+    atoms = [_rtl("هـ", 4, 14), _rtl(" ", 14, 17)]
+    atoms += [_rtl(char, 17 + index * 6, 23 + index * 6) for index, char in enumerate("١٤١٤/٠٢/١٥")]
+    assert _rtl_from_visual(atoms).replace(" ", "") == "١٤١٤/٠٢/١٥هـ"

@@ -294,10 +294,17 @@ def classify_regions(page: fitz.Page) -> list[ImageRegion]:
         if any(r.kind in {"vector_table", "rule_table"} and _overlap_ratio(bbox, r.bbox) > 0.5 for r in regions):
             continue
         xref = int(info.get("xref") or 0) or None
-        if area >= page_area * 0.7 and sum(1 for box in atoms if _center_inside(box, bbox)) < 3:
-            # The page itself, scanned or photographed: its words are read
-            # from it as the page's text, not as one table or chart.
-            regions.append(ImageRegion("other", bbox, "the scanned page", xref, b""))
+        if area >= page_area * 0.7:
+            if sum(1 for box in atoms if _center_inside(box, bbox)) < 3:
+                # The page itself, scanned or photographed: its words are read
+                # from it as the page's text, not as one table or chart.
+                regions.append(ImageRegion("other", bbox, "the scanned page", xref, b""))
+            else:
+                # A form, certificate or letterhead printed as one picture,
+                # with the filled-in text on top: the picture is the page's
+                # background and the text is the page's text, never a
+                # chart's labels.
+                regions.append(ImageRegion("other", bbox, "page background picture under the text", xref, b""))
             continue
         if int(info.get("width") or 99) <= 4 or int(info.get("height") or 99) <= 4:
             # One pixel row or column stretched over the page: a gradient or

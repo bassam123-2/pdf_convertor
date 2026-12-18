@@ -125,11 +125,17 @@ def _over_text(rect: fitz.Rect, layer: list[fitz.Rect]) -> bool:
 
 def pictures_of(record) -> list[fitz.Rect]:
     """Parts of the page Word shows as a picture: their words are in the picture, not the text."""
-    return [
+    boxes = [
         fitz.Rect(block.bbox) for block in (getattr(record, "blocks", None) or [])
         if type(block).__name__ == "ImageBlock" and getattr(block, "bbox", None)
         and getattr(block, "fit", "") != "page"
     ]
+    # Words the converter left in the page picture (their font gives no
+    # letters and OCR could not read them for sure).
+    payload = getattr(record, "faithful", None)
+    for box in getattr(payload, "kept_boxes", None) or []:
+        boxes.append(fitz.Rect(box) + (-2.0, -2.0, 2.0, 2.0))
+    return boxes
 
 
 def check_page(page: fitz.Page, written: str, number: int, words=None, pictures: list | None = None) -> PageVerdict:
@@ -195,12 +201,18 @@ def check_page(page: fitz.Page, written: str, number: int, words=None, pictures:
         ]
         if seen_numbers and score >= _NUMBER_FLOOR:
             verdict.checked += 1
-            wrong = [value for value in seen_numbers if _digits_only(value) not in plain]
+            wrong = [value for value in seen_numbers if not _number_in(_digits_only(value), numbers, plain)]
             if not wrong:
                 verdict.agreed += 1
                 continue
             if in_chrome:
                 verdict.checked -= 1
+                continue
+            if _second_look_agrees(page, rect, plain):
+                # Read again alone and enlarged, the number is the one Word
+                # has: the first reading dropped a dotted zero or took a
+                # slash for a one.
+                verdict.agreed += 1
                 continue
             kind, near = _number_fault(wrong[0], digit_runs)
             if kind == "reversed_number" or score >= _NUMBER_SCORE:
@@ -255,6 +267,57 @@ def _skeleton(word: str) -> str:
 def _two_words(word: str, bag: dict[str, int]) -> bool:
     """OCR read two words with no space between them."""
     return any(bag.get(word[:cut]) and bag.get(word[cut:]) for cut in range(2, len(word) - 1))
+
+
+def _number_in(digits: str, numbers: list[str], plain: str) -> bool:
+    """
+    Word has this number, allowing for the two ways Arabic-Indic digits
+    fool the eye: a slash looks like ١ (١٤٤٤/٠٢/٠٩ read ١٤٤٤١٠٢١٠٩), and a
+    zero drawn as a dot is not seen at all. The order must still match,
+    so a date turned round is still caught.
+    """
+    if digits in plain:
+        return True
+    import itertools
+
+    for value in numbers:
+        parts = re.split(r"[/\-.:,،]", value)
+        if 1 < len(parts) <= 5:
+            # Each separator seen as ١ or not seen at all, the parts in order.
+            for joins in itertools.product(("", "1"), repeat=len(parts) - 1):
+                candidate = parts[0] + "".join(join + part for join, part in zip(joins, parts[1:]))
+                if digits and digits in candidate:
+                    return True
+        written = _digits_only(value)
+        if len(digits) >= 5 and digits.count("0") < written.count("0") and digits.replace("0", "") == written.replace("0", ""):
+            return True
+    return False
+
+
+def _second_look_agrees(page: fitz.Page, rect: fitz.Rect, plain: str) -> bool:
+    """Read one number again, cut out and enlarged; True when Word has what it shows."""
+    try:
+        from core import paddle_ocr
+    except Exception:
+        return False
+    zoom = 5.0
+    pad = max(2.0, rect.height * 0.4)
+    clip = fitz.Rect(rect.x0 - pad, rect.y0 - pad, rect.x1 + pad, rect.y1 + pad) & page.rect
+    if clip.is_empty:
+        return False
+    try:
+        words = paddle_ocr.read_either(page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False).tobytes("png")) or []
+    except Exception:
+        return False
+    digits = "".join(_digits_only(value) for word in sorted(words, key=lambda item: -item.x1) for value in _numbers(word.text))
+    if len(digits) < 2:
+        return False
+    if _number_in(digits, _numbers(plain), plain):
+        return True
+    # Pieces read apart (a dotted zero splits the number): each piece in
+    # Word's number, in the order the picture shows them.
+    pieces = [_digits_only(value) for word in words for value in _numbers(word.text) if len(_digits_only(value)) >= 2]
+    return bool(pieces) and all(piece in plain for piece in pieces) and sum(map(len, pieces)) >= 4
 
 
 def _ocr_slip(seen: str, written: str) -> bool:

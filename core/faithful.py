@@ -86,6 +86,9 @@ class Chunk:
     width: float | None
     # How far the glyphs sit above the line's baseline, in points.
     rise: float = 0.0
+    # Read from the page picture by OCR: the width is the picture's, not
+    # the width the output font gives the word.
+    picture: bool = False
 
 
 @dataclass
@@ -142,6 +145,9 @@ class FaithfulPage:
     column_rules: list[tuple[float, float, float]] = field(default_factory=list)
     # A scanned form's own objects (fields, check boxes, boxes, marks).
     form: object | None = None
+    # Where words stay in the picture, unread: they show as printed but are
+    # not text, so the picture check does not look for them in the text.
+    kept_boxes: list = field(default_factory=list)
 
 
 def frame_for(width: float, height: float, fit_a4: bool) -> tuple[float, float, float, tuple[float, float]]:
@@ -302,6 +308,21 @@ def _unmapped(char: str) -> bool:
     return code < 0x20 and char not in "\t\n\r"
 
 
+def _readable_letters(text: str) -> bool:
+    """
+    The PDF's own letters can stand as text: none is a hole in the font
+    map, and Arabic is not mixed with Latin letters or symbols (™ or a
+    Latin letter inside an Arabic word is a broken map, not a word).
+    """
+    if any(_unmapped(char) for char in text):
+        return False
+    if any(_is_arabic(char) for char in text):
+        for char in text:
+            if ("A" <= char <= "z" and char.isalpha()) or unicodedata.category(char) in {"So", "Sk"}:
+                return False
+    return True
+
+
 def _overfull_arabic_text(text: str, box: float, size: float) -> bool:
     """
     True when an Arabic string stores more letters than its box can hold.
@@ -310,7 +331,9 @@ def _overfull_arabic_text(text: str, box: float, size: float) -> bool:
     (e.g. تعامتتعاملات). Fitting that string into the original width makes
     Word draw overlapping glyphs that look like fake bold.
     """
-    letters = [char for char in text if _is_arabic(char)]
+    # Letters only: a number repeats its digits as it likes (١٠٠٠٠٠٠٠٠ is
+    # not a doubled word), and digits are as wide as their box says.
+    letters = [char for char in text if _is_arabic(char) and not ("\u0660" <= char <= "\u0669" or "\u06F0" <= char <= "\u06F9")]
     if len(letters) < 5:
         return False
     box = max(0.5, box)
@@ -718,6 +741,17 @@ def _replace_unreadable(
                 if twin:
                     continue
                 unique.append(word)
+            # A reading far shorter than the glyphs it would replace (a
+            # bracket for a row of zeros) is not the word: the PDF's own
+            # letters stay when they are readable, else the picture keeps them.
+            read_chars = sum(1 for word in unique for char in word.text if char.isalnum())
+            if read_chars < 0.4 * len(letters):
+                if _readable_letters("".join(atom.text for atom in letters)):
+                    line.extend(zone)
+                else:
+                    kept.extend(letters)
+                    line.append(_spacer_atom(host, left, right, baseline))
+                continue
             for word in unique:
                 line.append(
                     _PictureWord(
@@ -930,6 +964,7 @@ def _build_line(atoms: list[_Atom], page_reads_left: bool) -> Line | None:
                 space=blank,
                 width=width,
                 rise=style[6],
+                picture=any(isinstance(atom, _PictureWord) for atom in members),
             )
         )
 
@@ -988,8 +1023,21 @@ def _removal_boxes(groups: list[list[_Atom]], kept: list[_Atom]) -> list[fitz.Re
     under a box.
     """
     boxes: list[fitz.Rect] = []
+    # A group may hold glyphs of several lines (the glyphs read from the
+    # picture come as one list): a box spanning two lines would take out
+    # the glyphs between them that stay in the picture.
+    lines: list[list[_Atom]] = []
     for group in groups:
-        letters = sorted((atom for atom in group if atom.text.strip()), key=lambda atom: atom.x0)
+        for atom in sorted((atom for atom in group if atom.text.strip()), key=lambda atom: (atom.y0 + atom.y1) / 2.0):
+            middle = (atom.y0 + atom.y1) / 2.0
+            for line in lines:
+                if line[0] in group and min(item.y0 for item in line) <= middle <= max(item.y1 for item in line):
+                    line.append(atom)
+                    break
+            else:
+                lines.append([atom])
+    for group in lines:
+        letters = sorted(group, key=lambda atom: atom.x0)
         run: list[_Atom] = []
         for atom in letters + [None]:
             joins = False
@@ -1255,11 +1303,95 @@ def page_reading(page: fitz.Page, keep_unread: bool = True, from_picture: bool =
         except Exception:
             words = []
         bands, replaced, kept, read = _replace_unreadable(bands, suspects, words, keep_unread=keep_unread)
+        if kept and not keep_unread:
+            try:
+                bands, kept, more = _read_kept_words(page, bands, kept)
+                replaced = replaced + more
+                read += len(more)
+            except Exception:
+                pass
     reading = PageReading(atoms, bands, replaced, kept, suspects, read, removed)
     if len(_READINGS) > 16:
         _READINGS.clear()
     _READINGS[key] = reading
     return reading
+
+
+def _kept_zones(kept: list[_Atom]) -> list[list[_Atom]]:
+    """The glyphs left in the picture, grouped into words: one line, letters touching."""
+    zones: list[list[_Atom]] = []
+    for atom in sorted(kept, key=lambda item: (round(item.origin_y), item.x0)):
+        last = zones[-1][-1] if zones else None
+        if (
+            last is not None
+            and abs(atom.origin_y - last.origin_y) <= max(1.0, atom.size * 0.3)
+            and atom.x0 - last.x1 <= atom.size * 0.6
+        ):
+            zones[-1].append(atom)
+        else:
+            zones.append([atom])
+    return zones
+
+
+def _read_kept_words(page: fitz.Page, bands: list, kept: list[_Atom]) -> tuple[list, list[_Atom], list[_Atom]]:
+    """
+    A second look at the words the page picture could not give: each one
+    alone, enlarged. Read in its line, a number whose zeros are dots lost
+    them or came back empty; cut out, it often reads whole.
+
+    A reading is taken only when it has exactly one letter or digit for
+    each glyph the PDF draws there. A number short of a digit is never
+    written; the word stays in the picture, where it shows as printed.
+    """
+    from core import paddle_ocr
+
+    zoom = 4.0
+    still: list[_Atom] = []
+    taken: list[_Atom] = []
+    for zone in _kept_zones(kept):
+        left = min(atom.x0 for atom in zone)
+        right = max(atom.x1 for atom in zone)
+        top = min(atom.y0 for atom in zone)
+        bottom = max(atom.y1 for atom in zone)
+        size = max(atom.size for atom in zone)
+        clip = fitz.Rect(left - size * 1.5, top - size * 0.6, right + size * 1.5, bottom + size * 0.6) & page.rect
+        words = paddle_ocr.read_either(page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip, alpha=False).tobytes("png")) or []
+        inside = [
+            word for word in words
+            if left - 1.0 <= clip.x0 + (word.x0 + word.x1) / 2.0 / zoom <= right + 1.0
+        ]
+        glyphs = sum(len(atom.text.strip()) for atom in zone)
+        letters = sum(1 for word in inside for char in word.text if char.isalnum())
+        # A word of Arabic and Latin letters together is a misreading
+        # (في read as TMي), never a word.
+        mixed = any(
+            re.search("[\u0600-\u06FF]", word.text) and re.search("[A-Za-z]", word.text) for word in inside
+        )
+        if not inside or mixed or letters != glyphs or min(word.score for word in inside) < 80.0:
+            still.extend(zone)
+            continue
+        host = zone[0]
+        baseline = sorted(atom.origin_y for atom in zone)[len(zone) // 2]
+        picture_words = [
+            _PictureWord(
+                word.text, clip.x0 + word.x0 / zoom, top, clip.x0 + word.x1 / zoom, bottom,
+                clip.x0 + word.x0 / zoom, baseline, host.level, host.size, host.bold, host.color,
+                host.font, host.italic, host.flags, host.space,
+            )
+            for word in sorted(inside, key=lambda item: item.x0)
+        ]
+        # Into the band of its line; a word alone on its line gets its own.
+        home = None
+        for band in bands:
+            if any(abs(atom.origin_y - baseline) <= size * 0.3 for atom in band):
+                home = band
+                break
+        if home is None:
+            bands.append(picture_words)
+        else:
+            home[:] = [atom for atom in home if not (atom.text == " " and left - 0.5 <= atom.x0 <= right + 0.5)] + picture_words
+        taken.extend(zone)
+    return bands, still, taken
 
 
 _JOINED: dict[str, float] = {}
@@ -1603,6 +1735,10 @@ def read_page(page: fitz.Page, repair: str = "", background: bool = True, from_p
     if reading.suspects:
         payload.read_from_picture = reading.read
         payload.kept_in_picture = len(kept)
+        payload.kept_boxes = [
+            (min(a.x0 for a in zone), min(a.y0 for a in zone), max(a.x1 for a in zone), max(a.y1 for a in zone))
+            for zone in _kept_zones(kept)
+        ]
         if payload.read_from_picture:
             payload.notes.append(
                 f"Page {number}: {payload.read_from_picture} glyphs come from a font whose Unicode map is wrong. "
@@ -1682,7 +1818,7 @@ def read_page(page: fitz.Page, repair: str = "", background: bool = True, from_p
     _strip_page_labels(payload)
     payload.links = _read_links(page)
     payload.missing_fonts = _missing_fonts(page)
-    _enrich_tables_and_charts(page, payload)
+    _enrich_tables_and_charts(page, payload, drop_labels=False)
     return payload
 
 
@@ -1780,8 +1916,14 @@ def _missing_fonts(page: fitz.Page) -> list[str]:
     return missing
 
 
-def _enrich_tables_and_charts(page: fitz.Page, payload: FaithfulPage) -> None:
-    """Rebuild tables, keep charts as one picture, and drop stray chart labels."""
+def _enrich_tables_and_charts(page: fitz.Page, payload: FaithfulPage, drop_labels: bool = True) -> None:
+    """
+    Rebuild tables, keep charts as one picture, and drop stray chart labels.
+
+    `drop_labels` is False once the page picture was drawn without its text:
+    a label dropped then is gone from the page altogether. Written over the
+    chart it stands where the picture had it.
+    """
     from core import table_rebuild
 
     try:
@@ -1790,7 +1932,7 @@ def _enrich_tables_and_charts(page: fitz.Page, payload: FaithfulPage) -> None:
         payload.notes.append(f"Table/chart classifier failed: {exc}")
         return
     charts = table_rebuild.chart_boxes(regions)
-    if charts:
+    if charts and drop_labels:
         before = len(payload.lines)
         payload.lines = table_rebuild.drop_lines_in_boxes(payload.lines, charts)
         dropped = before - len(payload.lines)
@@ -1798,11 +1940,11 @@ def _enrich_tables_and_charts(page: fitz.Page, payload: FaithfulPage) -> None:
             payload.notes.append(
                 f"Dropped {dropped} text label(s) that belong inside a chart/figure region."
             )
-        for region in regions:
-            if region.kind == "chart":
-                payload.notes.append(
-                    f"Chart/figure at {tuple(round(v, 1) for v in region.bbox)}: {region.reason}"
-                )
+    for region in regions:
+        if region.kind == "chart":
+            payload.notes.append(
+                f"Chart/figure at {tuple(round(v, 1) for v in region.bbox)}: {region.reason}"
+            )
     try:
         tables = table_rebuild.rebuild_tables(page, regions)
     except Exception as exc:
@@ -1943,6 +2085,33 @@ def _measured_line_width(line: Line, scale: float) -> float | None:
     return total
 
 
+def _rough_line_width(line: Line, scale: float) -> float | None:
+    """
+    Upper estimate of the line's width in Word, in points.
+
+    Known widths are used as they are. A joined word with no shaper is
+    measured from its letters' own advances, which is wider than the
+    joined word, so the estimate errs on the roomy side. Only lines with
+    words read from the picture are measured this way.
+    """
+    total = 0.0
+    rough = False
+    for chunk in line.chunks:
+        size = _word_size(chunk.size, scale)
+        natural = _natural_width(chunk, size)
+        if natural is None:
+            _latin, _complex, _bold, _italic, latin_face, complex_face = _resolve(chunk)
+            face = complex_face if chunk.rtl else latin_face
+            value = None if face is None else font_catalog.text_advance(face, chunk.text)
+            if value is None:
+                value = 0.55 * len(chunk.text)
+            natural = value * size
+            rough = True
+        total += natural
+    # Room for the renderer's own rounding and fallback fonts.
+    return total * (1.1 if rough else 1.05)
+
+
 def _fit(line: Line, scale: float) -> list[tuple[int, int]]:
     """
     Character spacing (twentieths of a point) and width scale (percent) per chunk.
@@ -1971,6 +2140,14 @@ def _fit(line: Line, scale: float) -> list[tuple[int, int]]:
         else:
             for index in free:
                 targets[index] = naturals[index]
+        # Words read from the picture have no glyph positions; in a wider
+        # output font they would run past the end of their line (and out of
+        # their box). They share the line's printed width instead.
+        room_on_line = (line.x1 - line.x0) * scale
+        total = sum(target for target in targets if target is not None)
+        if room_on_line > 0 and total > room_on_line * 1.02:
+            factor = room_on_line / total
+            targets = [None if target is None else target * factor for target in targets]
     fitted: list[tuple[int, int]] = []
     drawn = 0.0
     wanted = 0.0
@@ -2125,7 +2302,16 @@ def _line_box(
     # A small slack for metric mismatch — never a second "pad past the rule".
     slack = max(1.0, line.size * scale * 0.12)
     needed = measured if measured is not None else pdf_width
+    # Words read from the picture by OCR have the picture's width, not the
+    # output font's, and with no shaper here that width is not known. They are measured
+    # roughly from the face's letters, so the box never cuts them off.
+    # Lines with glyph positions keep their PDF width: widening those moves
+    # them off their column.
+    rough = _rough_line_width(line, scale) if any(chunk.picture or (chunk.width is None and not chunk.space) for chunk in line.chunks) else None
     flags: list[str] = []
+    if rough is not None and rough > needed:
+        needed = rough
+        flags.append("roomy")
 
     col_left = off_x
     col_right = page_w * scale + off_x
@@ -2233,6 +2419,11 @@ def _line_xml(
     left, top, width, height, flags = _line_box(line, scale, off_x, off_y, page_w, page_h, rules)
     wrap = "none"
     align = "right" if line.rtl else "left"
+    if line.rtl and "roomy" in flags:
+        # The box was made wider than the words, to the left. In a
+        # right-to-left paragraph Word reads "left" as the line's start,
+        # the right edge, where the words stood on the PDF.
+        align = "left"
     twips = int(round(height * 20))
     paragraph = (
         "<w:p><w:pPr>"
