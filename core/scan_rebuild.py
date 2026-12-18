@@ -239,6 +239,14 @@ def _fills(image, words: list[_Word], paper: tuple) -> list[tuple]:
         # Most of the area must be that colour (a photo is not a fill).
         if float((_distance(patch, colour) < 60).mean()) < 0.6:
             continue
+        # A "fill" the colour of the paper is print closed up (a row of
+        # digits), not a box: the marks take it.
+        if int(_distance(colour[None, :], paper)[0]) < 24:
+            continue
+        # A pale "fill" with the bare paper showing through most of it is
+        # a light logo or drawing, closed up: shading covers its box.
+        if int(_distance(colour[None, :], paper)[0]) < 60 and float((_distance(patch, paper) > 10).mean()) < 0.8:
+            continue
         found.append((x / _ZOOM, y / _ZOOM, (x + w) / _ZOOM, (y + h) / _ZOOM, tuple(int(v) for v in colour)))
     return found
 
@@ -360,14 +368,25 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
         if lead:
             _set_lead(row, span, True)  # the lead-in ends at its stop
         sizes = []
+        arabic_row = sum(1 for w in row if _ARABIC.search(w.text)) * 2 > len(row)
         for word in row:
-            unit = _face(word.bold)[0].text_length(word.text, fontsize=1.0)
+            if _ARABIC.search(word.text):
+                # Measured in the face it is written in, so it is written
+                # at its own width (a stretched word reads back larger).
+                unit = _arabic_length(word.text)
+            else:
+                unit = _face(word.bold)[0].text_length(word.text, fontsize=1.0)
             if unit > 0 and len(word.text) >= 3:
                 sizes.append((word.x1 - word.x0) / unit)
         heights = sorted(w.y1 - w.y0 for w in row)
         tall = heights[len(heights) // 2]
-        size = float(np.median(sizes)) if sizes else tall * 0.78
-        size = max(tall * 0.55, min(size, tall * 1.05))
+        # Arabic boxes run from the tallest letter to the lowest tail: the
+        # type is smaller against its box than Latin type is.
+        size = float(np.median(sizes)) if sizes else tall * (0.62 if arabic_row else 0.78)
+        if arabic_row:
+            size = max(tall * 0.45, min(size, tall * 0.8))
+        else:
+            size = max(tall * 0.55, min(size, tall * 1.05))
         baseline = _baseline(image, row, paper)
         for word in row:
             word.size = size
@@ -541,7 +560,27 @@ def _rules(image, words: list[_Word], fills: list[tuple], paper: tuple) -> list[
             ):
                 continue  # the scan's own edge
             if thick > _px(2.6):
-                continue  # a bar, not a line: the fills take bars
+                # A bar, not a line: the fills take bars. A thin line can
+                # look thick too: a blurred picture puts a halo round it, or
+                # a tinted box touches it. Its dark core, the rows (columns)
+                # that carry ink most of the way along, is the line.
+                for part in _line_cores(image, lines, paper, x, y, w, h, across):
+                    found.append(part)
+                ink[y: y + h, x: x + w][lines[y: y + h, x: x + w] > 0] = 0
+                continue
+            # Letters set tight (a bold word the reader missed) leave runs
+            # as long as a rule; a rule has paper on at least one side.
+            pad = _px(1.5)
+            if across:
+                before = image[max(0, y - pad): y, x: x + w]
+                after = image[y + h: y + h + pad, x: x + w]
+            else:
+                before = image[y: y + h, max(0, x - pad): x]
+                after = image[y: y + h, x + w: x + w + pad]
+            if across and w < _px(100) and before.size and after.size and min(
+                float((_distance(before, paper) > 60).mean()), float((_distance(after, paper) > 60).mean())
+            ) > 0.45:
+                continue
             pixels = image[y: y + h, x: x + w][lines[y: y + h, x: x + w] > 0]
             if len(pixels):
                 core = pixels[_distance(pixels, paper) >= np.percentile(_distance(pixels, paper), 50)]
@@ -559,6 +598,39 @@ def _rules(image, words: list[_Word], fills: list[tuple], paper: tuple) -> list[
                 found.append((middle, y / _ZOOM, middle, (y + h) / _ZOOM, width_pt, colour))
             ink[y: y + h, x: x + w][lines[y: y + h, x: x + w] > 0] = 0
     return found
+
+
+def _line_cores(image, lines, paper: tuple, x: int, y: int, w: int, h: int, across: bool) -> list[tuple]:
+    """The thin lines inside a thick run of ink: rows (or columns) dark most of the way along."""
+    import numpy as np
+
+    region = image[y: y + h, x: x + w]
+    strong = _distance(region, paper) > 60
+    cover = strong.mean(axis=1) if across else strong.mean(axis=0)
+    out = []
+    index = 0
+    count = len(cover)
+    while index < count:
+        if cover[index] < 0.6:
+            index += 1
+            continue
+        start = index
+        while index < count and cover[index] >= 0.6:
+            index += 1
+        if index - start > _px(2.6):
+            continue  # a real bar
+        band = region[start:index] if across else region[:, start:index]
+        mask = strong[start:index] if across else strong[:, start:index]
+        pixels = band[mask]
+        rgb = np.median(pixels, axis=0) if len(pixels) else np.array(paper)
+        colour = _snap(rgb) if _distance(rgb[None, :], paper)[0] > 120 else tuple(float(v) / 255 for v in rgb)
+        thick = max(0.5, (index - start) / _ZOOM)
+        middle = ((y if across else x) + (start + index) / 2) / _ZOOM
+        if across:
+            out.append((x / _ZOOM, middle, (x + w) / _ZOOM, middle, thick, colour))
+        else:
+            out.append((middle, y / _ZOOM, middle, (y + h) / _ZOOM, thick, colour))
+    return out
 
 
 def _gathered(boxes: list[tuple], rules: list[tuple], fills: list[tuple]) -> list[tuple]:
@@ -623,14 +695,24 @@ def _gathered(boxes: list[tuple], rules: list[tuple], fills: list[tuple]) -> lis
     return out + lines
 
 
-def _fill_shading(box: tuple, fills: list[tuple]) -> bool:
-    """A piece that is most of a fill, and within it: the fill's own shading."""
+def _fill_shading(box: tuple, fills: list[tuple], image=None, away=None) -> bool:
+    """
+    A piece that is most of a fill, and within it: the fill's own shading.
+    An emblem on the fill (a white palm on a green square) stands right off
+    its colour and is no shading.
+    """
+    import numpy as np
+
     x, y, w, h = box
     pad = _px(3)
     for fill in fills:
         fx0, fy0, fx1, fy1 = (_px(v) for v in fill[:4])
         if fx0 - pad <= x and fy0 - pad <= y and x + w <= fx1 + pad and y + h <= fy1 + pad:
             if w * h > 0.4 * (fx1 - fx0) * (fy1 - fy0):
+                if image is not None and away is not None:
+                    ink = image[y: y + h, x: x + w][away[y: y + h, x: x + w] > 0]
+                    if len(ink) and float(np.median(_distance(ink, fill[4]))) >= 240:
+                        continue
                 return True
     return False
 
@@ -700,10 +782,10 @@ def _tidy_rules(rules: list[tuple], fills: list[tuple] = ()) -> list[tuple]:
         highest = min((v[1] for v in frame), default=top)
         crossing = sorted(h[1] for h in across if h[0] - 2 <= x <= h[2] + 2)
         for y in crossing:
-            if bottom < y - 0.5 and y - bottom <= 60.0 and y <= lowest + 0.5:
+            if bottom < y - 0.5 and y - bottom <= 60.0 and y <= lowest + 3.0:
                 bottom = y
         for y in reversed(crossing):
-            if y < top - 0.5 and top - y <= 60.0 and y >= highest - 0.5:
+            if y < top - 0.5 and top - y <= 60.0 and y >= highest - 3.0:
                 top = y
         return (x, top, x, bottom, thick, colour)
 
@@ -780,7 +862,7 @@ def _marks(image, words: list[_Word], fills: list[tuple], rules: list[tuple], pa
     count, labels, stats, _ = cv2.connectedComponentsWithStats(joined)
     boxes = [tuple(int(v) for v in stats[index][:4]) for index in range(1, count)
              if not (stats[index][2] < _px(7) and stats[index][3] < _px(7))]  # specks out
-    boxes = [box for box in boxes if not _fill_shading(box, fills)]
+    boxes = [box for box in boxes if not _fill_shading(box, fills, image, away)]
     boxes = _gathered(boxes, rules, fills)
     found = []
     for x, y, w, h in boxes:
@@ -804,7 +886,12 @@ def _marks(image, words: list[_Word], fills: list[tuple], rules: list[tuple], pa
         box = (x / _ZOOM, y / _ZOOM, (x + w) / _ZOOM, (y + h) / _ZOOM)
         host = next((fill for fill in fills if fill[0] - 1 <= box[0] and fill[1] - 1 <= box[1] and box[2] <= fill[2] + 1 and box[3] <= fill[3] + 1), None)
         if host is not None and (box[2] - box[0]) * (box[3] - box[1]) > 0.4 * (host[2] - host[0]) * (host[3] - host[1]):
-            continue  # the fill's own shading (a printed gradient, scan noise), not a mark on it
+            # The fill's own shading (a printed gradient, scan noise) is
+            # near its colour; an emblem on it (a white palm on a green
+            # square) stands right off it and is kept.
+            ink = image[y: y + h, x: x + w][away[y: y + h, x: x + w] > 0]
+            if not len(ink) or float(np.median(_distance(ink, host[4]))) < 240:
+                continue
         if min(box[2] - box[0], box[3] - box[1]) < 2.0:
             continue  # a sliver along an edge
         # Leftover edges of letters (a word box a little too small) join into
@@ -906,3 +993,487 @@ def rebuild_page(page: fitz.Page) -> Rebuilt | None:
         except Exception:
             continue
     return Rebuilt(document, out, len(words), len(fills), len(rules), len(marks))
+
+
+# ---------------------------------------------------------------------------
+# A form, certificate or letter printed as one picture, with the filled-in
+# values typed over it.
+#
+# The printed words are read from the picture; the typed values are taken
+# from the text layer as the faithful reader trusts them; a value it could
+# not read for sure stays a picture of itself. The page is then drawn again
+# with its lines, coloured boxes and logos, and read like a digital page, so
+# its tables and paragraphs come out as Word tables and paragraphs.
+#
+# The rebuilt page is only read, never shown. Arabic is written in visual
+# order, one glyph per letter, so its text reads back exactly; how it looks
+# there does not matter.
+# ---------------------------------------------------------------------------
+
+_DIGITS = re.compile(r"[0-9\u0660-\u0669\u06F0-\u06F9]")
+_LTR_RUN = re.compile(
+    r"[0-9\u0660-\u0669\u06F0-\u06F9A-Za-z\u00C0-\u024F](?:[0-9\u0660-\u0669\u06F0-\u06F9A-Za-z\u00C0-\u024F/.,:@_\-]*[0-9\u0660-\u0669\u06F0-\u06F9A-Za-z\u00C0-\u024F])?"
+)
+_ARABIC_FACE: list = []
+
+
+def _arabic_face():
+    """
+    MuPDF's own Noto Naskh Arabic: on every machine, Arabic letters and digits.
+
+    Its presentation forms share glyphs with the letters, so a letter written
+    with it would read back as its isolated form (ة as ﺓ). They are taken out
+    of the font's map: each glyph then stands for one letter only.
+    """
+    if not _ARABIC_FACE:
+        face = None
+        try:
+            import io
+
+            from fontTools.ttLib import TTFont
+
+            base = fitz.Font(script=6)
+            if base.has_glyph(0x0628):
+                font = TTFont(io.BytesIO(base.buffer))
+                for table in font["cmap"].tables:
+                    if table.isUnicode():
+                        table.cmap = {
+                            code: glyph for code, glyph in table.cmap.items()
+                            if not (0xFB50 <= code <= 0xFDFF or 0xFE70 <= code <= 0xFEFF)
+                        }
+                # Its tall line (1.7 em, for stacked marks) would make two
+                # close lines of small print overlap and read as one; the
+                # page is only read, so the line is made as tall as Latin's.
+                units = font["head"].unitsPerEm
+                font["hhea"].ascent, font["hhea"].descent = int(0.9 * units), -int(0.3 * units)
+                if "OS/2" in font:
+                    table = font["OS/2"]
+                    table.sTypoAscender, table.sTypoDescender = int(0.9 * units), -int(0.3 * units)
+                    table.usWinAscent, table.usWinDescent = int(0.9 * units), int(0.3 * units)
+                buffer = io.BytesIO()
+                font.save(buffer)
+                face = fitz.Font(fontbuffer=buffer.getvalue())
+        except Exception:
+            face = None
+        _ARABIC_FACE.append(face)
+    return _ARABIC_FACE[0]
+
+
+def _visual(text: str) -> str:
+    """Right-to-left text as it stands on the line, left to right; numbers and Latin keep their order."""
+    pieces: list[str] = []
+    at = 0
+    for match in _LTR_RUN.finditer(text):
+        if match.start() > at:
+            pieces.append(text[at: match.start()][::-1])
+        pieces.append(match.group(0))
+        at = match.end()
+    if at < len(text):
+        pieces.append(text[at:][::-1])
+    return "".join(reversed(pieces))
+
+
+def _write_arabic(out: fitz.Page, word: _Word, placed: set[str]) -> None:
+    """
+    Right-to-left text in its box, word by word in visual order, with a
+    clear gap between the words so they read back as words.
+    """
+    face = _arabic_face()
+    if face is None:
+        return
+    latin = fitz.Font("helv")
+    if "ar" not in placed:
+        out.insert_font(fontname="ar", fontbuffer=face.buffer)
+        placed.add("ar")
+    size = word.size
+
+    def segments(text: str) -> list[tuple[str, str]]:
+        # Each stretch in the face that has its glyphs ("/" is not in the Arabic one).
+        found: list[tuple[str, str]] = []
+        for char in text:
+            name = "ar" if face.has_glyph(ord(char)) else "helv"
+            if found and found[-1][0] == name:
+                found[-1] = (name, found[-1][1] + char)
+            else:
+                found.append((name, char))
+        return found
+
+    def length(parts: list[tuple[str, str]]) -> float:
+        return sum((face if name == "ar" else latin).text_length(text, fontsize=size) for name, text in parts)
+
+    tokens = [segments(token) for token in _visual(word.text).split()]
+    widths = [length(parts) for parts in tokens]
+    if not tokens or sum(widths) <= 0:
+        return
+    # Words read from a picture touch each other (their boxes meet): each
+    # keeps a margin, so the gap between two words reads as a space.
+    margin = min(max(1.2, 0.15 * size), (word.x1 - word.x0) * 0.15)
+    room = (word.x1 - word.x0) - 2 * margin
+    gap = 0.4 * size
+    # Never wider than the face draws it: a stretched word reads back as
+    # larger type. Only a word too long for its box is pressed together.
+    stretch = max(0.4, min(1.0, (room - gap * (len(tokens) - 1)) / sum(widths)))
+    used = sum(widths) * stretch + gap * (len(tokens) - 1)
+    # Right-to-left text starts at the box's right edge.
+    x = word.x1 - margin - used
+    for parts, width in zip(tokens, widths):
+        for name, text in parts:
+            measure = face if name == "ar" else latin
+            if stretch >= 0.999:
+                try:
+                    out.insert_text(fitz.Point(x, word.baseline), text, fontname=name, fontsize=size, color=word.color)
+                except Exception:
+                    pass
+                x += measure.text_length(text, fontsize=size)
+                continue
+            # Pressed together letter by letter, each at its full size: a
+            # squeezed word would read back as smaller type.
+            for char in text:
+                try:
+                    out.insert_text(fitz.Point(x, word.baseline), char, fontname=name, fontsize=size, color=word.color)
+                except Exception:
+                    pass
+                x += measure.text_length(char, fontsize=size) * stretch
+        x += gap
+
+
+def _arabic_length(text: str) -> float:
+    """Width at 1 pt of text written by `_write_arabic`, without its margins."""
+    face = _arabic_face()
+    if face is None:
+        return 0.0
+    latin = fitz.Font("helv")
+    tokens = _visual(text).split()
+    total = sum(
+        (face if face.has_glyph(ord(char)) else latin).text_length(char, fontsize=1.0)
+        for token in tokens for char in token
+    )
+    return total + 0.4 * max(0, len(tokens) - 1)
+
+
+def _hex_colour(value: str) -> tuple:
+    value = (value or "").lstrip("#")
+    if len(value) != 6:
+        return (0.0, 0.0, 0.0)
+    return tuple(int(value[i: i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+
+def _typed_words(payload) -> list[_Word]:
+    """The values typed over the picture, as the faithful reader trusts them."""
+    out: list[_Word] = []
+    for line in payload.lines:
+        text = (line.text or "").strip()
+        if not text:
+            continue
+        chunks = [chunk for chunk in line.chunks if not chunk.space] or line.chunks
+        word = _Word(text, float(line.x0), float(line.y0), float(line.x1), float(line.y1), 100.0)
+        if chunks:
+            word.color = _hex_colour(chunks[0].color)
+            word.bold = sum(1 for chunk in chunks if chunk.bold) * 2 > len(chunks)
+        word.size = float(line.size)
+        word.baseline = float(line.baseline)
+        out.append(word)
+    return out
+
+
+def _overlaps(word: _Word, box, margin: float = 0.5) -> bool:
+    ix = min(word.x1, box[2] + margin) - max(word.x0, box[0] - margin)
+    iy = min(word.y1, box[3] + margin) - max(word.y0, box[1] - margin)
+    return ix > 0 and iy > 0 and ix * iy >= 0.3 * max(1e-6, (word.x1 - word.x0) * (word.y1 - word.y0))
+
+
+def _grid_rules(rules: list[tuple], paper: tuple) -> list[tuple]:
+    """
+    The lines of a printed form's grid. A line the paper's colour all but
+    hides is the blur beside a real line; a short line in another colour
+    than the grid's is part of a logo, and stays in its picture.
+    """
+    def far(colour, other) -> float:
+        return sum(abs(a - b) for a, b in zip(colour, other))
+
+    paper_unit = tuple(v / 255.0 for v in paper)
+    kept = [rule for rule in rules if far(rule[5], paper_unit) > 0.12]
+    lengths: dict[tuple, float] = {}
+    for rule in kept:
+        key = tuple(round(v * 8) / 8 for v in rule[5])
+        lengths[key] = lengths.get(key, 0.0) + abs(rule[2] - rule[0]) + abs(rule[3] - rule[1])
+    if not lengths:
+        return kept
+    import colorsys
+
+    main = max(lengths, key=lengths.get)
+    main_hue, _l, main_sat = colorsys.rgb_to_hls(*main)
+
+    def other_hue(colour) -> bool:
+        # A lighter or darker stretch of the grid is the grid; a line in
+        # another hue (a logo's red stroke on a teal grid) is not.
+        hue, _light, sat = colorsys.rgb_to_hls(*colour)
+        if main_sat < 0.15:
+            return False
+        if sat < 0.15:
+            return True  # grey beside a coloured grid: a logo's stroke
+        turn = abs(hue - main_hue)
+        return min(turn, 1.0 - turn) > 0.11
+
+    out = []
+    for rule in kept:
+        length = abs(rule[2] - rule[0]) + abs(rule[3] - rule[1])
+        if length < 100 and other_hue(rule[5]):
+            continue
+        out.append(rule)
+    return out
+
+
+def _split_at_double_lines(rules: list[tuple], raw: list[tuple]) -> list[tuple]:
+    """
+    Two frames printed one under the other, a few points apart (a table and
+    a box under it), are two grids: a column line does not run from one into
+    the other unless the picture shows it there.
+    """
+    across = sorted((r for r in rules if abs(r[1] - r[3]) < 0.5), key=lambda r: r[1])
+    down = [r for r in rules if abs(r[0] - r[2]) < 0.5 and abs(r[1] - r[3]) >= 0.5]
+    gaps = []
+    for upper, lower in zip(across, across[1:]):
+        if 2.0 < lower[1] - upper[1] < 10.0:
+            overlap = min(upper[2], lower[2]) - max(upper[0], lower[0])
+            if overlap >= 0.8 * max(upper[2] - upper[0], lower[2] - lower[0]):
+                gaps.append((upper[1], lower[1]))
+
+    def seen(x: float, top: float, bottom: float) -> bool:
+        ink = 0.0
+        for r in raw:
+            if abs(r[0] - r[2]) < 0.5 and abs(r[0] - x) <= 3.0:
+                ink += max(0.0, min(bottom, max(r[1], r[3])) - max(top, min(r[1], r[3])))
+        return ink >= 0.5 * (bottom - top)
+
+    for top_line, bottom_line in gaps:
+        cut: list[tuple] = []
+        for rule in down:
+            x, y0, _x, y1, thick, colour = rule
+            if y0 < top_line - 1 and y1 > bottom_line + 1:
+                cut.append((x, y0, x, top_line, thick, colour))
+                if seen(x, bottom_line, y1):
+                    cut.append((x, bottom_line, x, y1, thick, colour))
+            else:
+                cut.append(rule)
+        down = cut
+    return across + down
+
+
+def _crop_mark(image, paper: tuple, box: tuple) -> tuple | None:
+    """The ink inside a box, cut tight, on a clear background."""
+    import numpy as np
+
+    x0, y0, x1, y1 = (_px(v) for v in box)
+    patch = image[max(0, y0): y1, max(0, x0): x1]
+    if patch.size == 0:
+        return None
+    ink = _distance(patch, paper) > 80
+    rows = np.where(ink.any(axis=1))[0]
+    cols = np.where(ink.any(axis=0))[0]
+    if len(rows) == 0 or len(cols) == 0 or int(ink.sum()) < _px(2) * _px(2) * 3:
+        return None
+    top, bottom, left, right = int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1
+    patch = patch[top:bottom, left:right].copy()
+    alpha = np.clip((_distance(patch, paper) - 40) * 3, 0, 255).astype(np.uint8)
+    tight = ((max(0, x0) + left) / _ZOOM, (max(0, y0) + top) / _ZOOM, (max(0, x0) + right) / _ZOOM, (max(0, y0) + bottom) / _ZOOM)
+    return tight, _png(patch, alpha)
+
+
+def _marks_within_cells(image, paper: tuple, marks: list[tuple], rules: list[tuple]) -> list[tuple]:
+    """
+    A picture that a grid line runs through is pictures of two cells (logos
+    in rows one under the other, joined by their captions): it is cut at the
+    line, and each part keeps only its own ink.
+    """
+    out: list[tuple] = []
+    for box, png in marks:
+        wide = box[2] - box[0]
+        tall = box[3] - box[1]
+        cuts_y = sorted(
+            r[1] for r in rules
+            if abs(r[1] - r[3]) < 0.5 and box[1] + 2 < r[1] < box[3] - 2
+            and min(r[2], box[2]) - max(r[0], box[0]) >= 0.8 * wide
+        )
+        cuts_x = sorted(
+            r[0] for r in rules
+            if abs(r[0] - r[2]) < 0.5 and box[0] + 2 < r[0] < box[2] - 2
+            and min(r[3], box[3]) - max(r[1], box[1]) >= 0.8 * tall
+        )
+        if not cuts_y and not cuts_x:
+            out.append((box, png))
+            continue
+        ys = [box[1]] + cuts_y + [box[3]]
+        xs = [box[0]] + cuts_x + [box[2]]
+        for top, bottom in zip(ys, ys[1:]):
+            for left, right in zip(xs, xs[1:]):
+                # Clear of the line itself.
+                part = _crop_mark(image, paper, (left + (2 if left != box[0] else 0), top + (2 if top != box[1] else 0),
+                                                right - (2 if right != box[2] else 0), bottom - (2 if bottom != box[3] else 0)))
+                if part is not None:
+                    out.append(part)
+    return out
+
+
+def _arabic_baselines(words: list[_Word]) -> None:
+    """
+    An Arabic word's box runs from its tallest letter to its lowest tail;
+    the line sits about seven tenths of the way down. A line's words share
+    the median of theirs; a word much taller than its line (a logo's name)
+    keeps its own, and does not pull the line down onto the next one.
+    """
+    for row in _lines_of(words):
+        arabic = [w for w in row if _ARABIC.search(w.text)]
+        if not arabic:
+            continue
+        heights = sorted(w.y1 - w.y0 for w in arabic)
+        usual = heights[len(heights) // 2]
+        normal = [w for w in arabic if w.y1 - w.y0 <= usual * 1.4]
+        spots = sorted(w.y0 + 0.72 * (w.y1 - w.y0) for w in normal)
+        shared = spots[len(spots) // 2] if spots else None
+        for word in arabic:
+            if word in normal and shared is not None:
+                word.baseline = shared
+            else:
+                word.baseline = word.y0 + 0.72 * (word.y1 - word.y0)
+
+
+def rebuild_form_page(page: fitz.Page) -> Rebuilt | None:
+    """A page-sized printed picture with values typed over it, as a text page; None to keep it faithful."""
+    from core import faithful
+
+    if _arabic_face() is None:
+        return None
+    payload = faithful.read_page(page, "", background=True)
+    if payload is None or not payload.background or not payload.lines:
+        return None
+    width, height = float(page.rect.width), float(page.rect.height)
+    # The page without its typed words: the printed form, and the values
+    # that could not be read for sure.
+    scratch = fitz.open()
+    try:
+        plain = scratch.new_page(width=width, height=height)
+        plain.insert_image(plain.rect, stream=payload.background, keep_proportion=False)
+        kept = [tuple(box) for box in (getattr(payload, "kept_boxes", None) or [])]
+        typed = _typed_words(payload)
+        printed = [
+            word for word in _words(plain)
+            # A value left in the picture stays a picture: its reading is not sure.
+            if not any(_overlaps(word, box) for box in kept)
+            # A typed value is already written once.
+            and not any(_overlaps(word, (t.x0, t.y0, t.x1, t.y1)) for t in typed)
+        ]
+        if len(printed) < 10:
+            return None
+        image = _picture(plain)
+    finally:
+        scratch.close()
+    paper = _paper(image)
+    # Tiny print beside a logo is the logo's own caption: it stays in the
+    # picture, as the logo shows it, not as loose words.
+    heights = sorted(word.y1 - word.y0 for word in printed)
+    usual = heights[len(heights) // 2]
+    # Print much smaller than the page's text, or a reading that is no
+    # word (a bracket, letters guessed in a drawing) is part of the logo it
+    # stands by.
+    tiny = [
+        word for word in printed
+        if word.y1 - word.y0 < max(6.5, 0.65 * usual)
+        or word.conf < 70
+        or not any(char.isalnum() for char in word.text)
+    ]
+    if tiny:
+        rest = [word for word in printed if word not in tiny]
+        # The logos as they are with every word taken out: a word beside
+        # one is its caption.
+        fills = _fills(image, printed, paper)
+        rules = _rules(image, printed, fills, paper)
+        first = _marks(image, printed, list(fills), rules, paper)
+        def beside(word):
+            return any(box[0] - 4 <= word.x1 and word.x0 <= box[2] + 4 and box[1] - 4 <= word.y1 and word.y0 <= box[3] + 4
+                       for box, _png in first)
+        def doubtful(word):
+            # One letter in small print is a piece of a logo's caption.
+            return word.conf < 70 or sum(1 for char in word.text if char.isalnum()) < 2
+
+        printed = rest + [word for word in tiny if not doubtful(word) and not beside(word)]
+    fills = _fills(image, printed, paper)
+    _style_words(image, printed, fills, paper)
+    _size_and_weight(image, printed, paper)
+    _arabic_baselines(printed)
+    rules = _grid_rules(_rules(image, printed, fills, paper), paper)
+    # The grid keeps its lines even where a logo sits against them (the
+    # pictures would take them as a signature's underline).
+    marks = _marks(image, printed, fills, list(rules), paper)
+    raw = list(rules)
+    rules = _split_at_double_lines(_tidy_rules(rules, fills), raw)
+    marks = _marks_within_cells(image, paper, marks, rules)
+    # A value kept as a picture is one picture, its small marks (Arabic
+    # zeros are dots) included, not the pieces the ink falls into.
+    for box in kept:
+        whole = _crop_mark(image, paper, (box[0] - 1.5, box[1] - 1.5, box[2] + 1.5, box[3] + 1.5))
+        if whole is None:
+            continue
+        marks = [
+            (mark, png) for mark, png in marks
+            if not (mark[0] < box[2] + 1 and box[0] - 1 < mark[2] and mark[1] < box[3] + 1 and box[1] - 1 < mark[3])
+        ] + [whole]
+    # A word the picture of a logo already shows (its name under the
+    # emblem) is not written a second time over it.
+    def shown(word):
+        area = max(1e-6, (word.x1 - word.x0) * (word.y1 - word.y0))
+        for box, png in marks:
+            if not png:
+                continue
+            across = min(word.x1, box[2]) - max(word.x0, box[0])
+            down = min(word.y1, box[3]) - max(word.y0, box[1])
+            if across > 0 and down > 0 and across * down >= 0.5 * area:
+                return True
+        return False
+
+    printed = [word for word in printed if not shown(word)]
+    # A picture that a written word reaches into loses that word: the word
+    # is on the page once, as text.
+    clean = None
+    for index, (box, png) in enumerate(list(marks)):
+        near = [
+            word for word in printed
+            if word.x0 < box[2] and box[0] < word.x1 and word.y0 < box[3] and box[1] < word.y1
+        ]
+        if not near or not png:
+            continue
+        if clean is None:
+            clean = image.copy()
+            for word in printed:
+                clean[max(0, _px(word.y0 - 1)): _px(word.y1 + 1), max(0, _px(word.x0 - 1)): _px(word.x1 + 1)] = paper
+        marks[index] = _crop_mark(clean, paper, box) or (box, b"")
+
+    document = fitz.open()
+    out = document.new_page(width=width, height=height)
+    for x0, y0, x1, y1, colour in fills:
+        out.draw_rect(fitz.Rect(x0, y0, x1, y1), color=None, fill=_snap_fill(colour), overlay=True)
+    for x0, y0, x1, y1, thick, colour in rules:
+        out.draw_line(fitz.Point(x0, y0), fitz.Point(x1, y1), color=colour, width=thick)
+    for box, png in marks:
+        if png:
+            out.insert_image(fitz.Rect(box), stream=png, keep_proportion=False, overlay=True)
+    placed: set[str] = set()
+    for word in printed + typed:
+        if _ARABIC.search(word.text) or _DIGITS.search(word.text) and not re.search(r"[A-Za-z]", word.text):
+            _write_arabic(out, word, placed)
+            continue
+        measure, font, fontfile = _face(word.bold)
+        if fontfile and font not in placed:
+            out.insert_font(fontname=font, fontfile=fontfile)
+            placed.add(font)
+        natural = measure.text_length(word.text, fontsize=word.size)
+        if natural <= 0:
+            continue
+        stretch = max(0.6, min(1.3, (word.x1 - word.x0) / natural))
+        origin = fitz.Point(word.x0, word.baseline or word.y1 - (word.y1 - word.y0) * 0.22)
+        try:
+            out.insert_text(origin, word.text, fontname=font, fontsize=word.size, color=word.color,
+                            morph=(origin, fitz.Matrix(stretch, 1.0)))
+        except Exception:
+            continue
+    return Rebuilt(document, out, len(printed) + len(typed), len(fills), len(rules), len(marks))

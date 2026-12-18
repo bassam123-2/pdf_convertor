@@ -1953,6 +1953,15 @@ def _enrich_tables_and_charts(page: fitz.Page, payload: FaithfulPage, drop_label
     if not tables:
         return
     payload.tables = tables
+    for table in tables:
+        if getattr(table, "kind", "") == "vector" and getattr(table, "images", None):
+            # A drawn grid keeps its own line colour when it is written again.
+            try:
+                from core.flow_layout import _rule_ink
+
+                table.rule_color, table.rule_weight = _rule_ink(page, table.bbox)
+            except Exception:
+                pass
     # Paint out regions we will cover: usable native grids, and unusable grids
     # that carry a fallback picture (so text is not drawn twice).
     boxes = []
@@ -2801,6 +2810,70 @@ def _write_floating_table(document, table, scale: float, off_x: float, off_y: fl
         SOURCE_FONT.reset(token)
 
 
+def _write_rich_floating_table(document, table, scale: float, off_x: float, off_y: float, counts: dict) -> None:
+    """
+    A table with pictures in its cells (logos, values kept as pictures) or
+    coloured words, written by the editable writer and then anchored where
+    the page has it: nothing the cells hold is lost and the text stays text.
+    """
+    from docx.oxml.ns import qn
+    from docx.oxml import OxmlElement
+    from core.docx_converter import TableBlock, _add_table
+
+    rows = [list(row) for row in table.rows]
+    styles = dict(getattr(table, "styles", None) or {})
+    for (row, column), runs in styles.items():
+        # A cell's words live in its runs when the row text was left empty.
+        if row < len(rows) and column < len(rows[row]) and not (rows[row][column] or "").strip():
+            rows[row][column] = "".join(text for text, *_ in runs).strip()
+    width = (table.bbox[2] - table.bbox[0]) * scale
+    block = TableBlock(
+        bbox=tuple(table.bbox),
+        rows=rows,
+        fills=[list(row) for row in (getattr(table, "fills", None) or [])],
+        widths=list(getattr(table, "widths", None) or []),
+        rules=bool(getattr(table, "rules", True)),
+        spans=[list(row) for row in (getattr(table, "spans", None) or [])],
+        images=[(r, c, data, w * scale, h * scale) for r, c, data, w, h in (getattr(table, "images", None) or [])],
+        images_below=set(getattr(table, "images_below", None) or ()),
+        styles=styles,
+        centered=bool(getattr(table, "centered", False)),
+        aligns=dict(getattr(table, "aligns", None) or {}),
+    )
+    block.rule_edges = getattr(table, "rule_edges", "") or ""
+    block.rule_color = getattr(table, "rule_color", "") or ""
+    block.rule_weight = float(getattr(table, "rule_weight", 0.0) or 0.0)
+    block.text_font = getattr(table, "text_font", "") or ""
+    size = float(getattr(table, "text_size", 0) or 9.0) * scale
+    block.fit_scale = max(0.7, min(1.6, size / 11.0))
+    heights = list(getattr(table, "heights", None) or [])
+    if len(heights) == len(rows):
+        block.grow = True
+        block.min_heights = [float(h) * scale for h in heights]
+    body = document.element.body
+    before = len(body.findall(qn("w:tbl")))
+    _add_table(document, block, int(round(width * 12700)))
+    written = body.findall(qn("w:tbl"))
+    if len(written) <= before:
+        raise ValueError("the table was not written")
+    properties = written[-1].tblPr
+    place = OxmlElement("w:tblpPr")
+    place.set(qn("w:horzAnchor"), "page")
+    place.set(qn("w:vertAnchor"), "page")
+    place.set(qn("w:tblpX"), str(int(round((table.bbox[0] * scale + off_x) * 20))))
+    place.set(qn("w:tblpY"), str(int(round((table.bbox[1] * scale + off_y) * 20))))
+    for name in ("w:tblpPr", "w:tblOverlap"):
+        old = properties.find(qn(name))
+        if old is not None:
+            properties.remove(old)
+    properties.append(place)
+    overlap = OxmlElement("w:tblOverlap")
+    overlap.set(qn("w:val"), "never")
+    properties.append(overlap)
+    _order_tbl_pr(properties)
+    counts["tables"] = counts.get("tables", 0) + 1
+
+
 def _write_floating_table_cells(document, table, scale: float, off_x: float, off_y: float, counts: dict) -> None:
     """
     Native w:tbl anchored to the page at the PDF table position (faithful mode).
@@ -2808,6 +2881,10 @@ def _write_floating_table_cells(document, table, scale: float, off_x: float, off
     from docx.oxml.ns import qn
     from docx.oxml import OxmlElement
     from docx.shared import RGBColor
+
+    if getattr(table, "images", None):
+        _write_rich_floating_table(document, table, scale, off_x, off_y, counts)
+        return
 
     rows = table.rows
     cols = max(len(row) for row in rows)

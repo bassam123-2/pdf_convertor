@@ -514,6 +514,7 @@ def blocks_from_faithful(page, payload) -> list:
             rules=bool(getattr(table, "rules", True)),
             spans=[list(row) for row in (getattr(table, "spans", None) or [])],
             images=list(getattr(table, "images", None) or []),
+            images_below=set(getattr(table, "images_below", None) or ()),
             styles=dict(getattr(table, "styles", None) or {}),
             centered=bool(getattr(table, "centered", False)),
             aligns=dict(getattr(table, "aligns", None) or {}),

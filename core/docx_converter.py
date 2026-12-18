@@ -272,6 +272,8 @@ class TableBlock:
     spans: list[list[tuple[int, int]]] = field(default_factory=list)
     # Pictures inside cells: (row, column, image bytes, width pt, height pt).
     images: list[tuple] = field(default_factory=list)
+    # The cells whose picture is printed under their words.
+    images_below: set = field(default_factory=set)
     # Styled runs per cell, {(row, column): [(text, bold, italic, colour)]}; "\n" breaks the line.
     styles: dict = field(default_factory=dict)
     centered: bool = False
@@ -5372,7 +5374,10 @@ def _add_table(
                     properties.insert(0, borders)
     for row_index, column, data, width_pt, height_pt in block.images or []:
         if row_index < len(rows) and column < columns:
-            _cell_picture(table.cell(row_index, column), data, width_pt, column_dxa[column] / 20.0)
+            _cell_picture(
+                table.cell(row_index, column), data, width_pt, column_dxa[column] / 20.0,
+                below=(row_index, column) in (getattr(block, "images_below", None) or ()),
+            )
     for row_index, row_spans in enumerate(block.spans or []):
         if row_index >= len(rows):
             break
@@ -5397,14 +5402,17 @@ def _add_table(
                 height.set(qn("w:hRule"), "atLeast")
 
 
-def _cell_picture(cell, data: bytes, width_pt: float, room_pt: float) -> None:
-    """Put a picture at the top of a cell, at its printed size or the cell's width."""
+def _cell_picture(cell, data: bytes, width_pt: float, room_pt: float, below: bool = False) -> None:
+    """Put a picture at the top of a cell (under its words with `below`), at its printed size or the cell's width."""
     from io import BytesIO as _BytesIO
 
     width = max(12.0, min(width_pt, room_pt - 8.0))
     try:
         paragraph = cell.paragraphs[0]
-        holder = paragraph.insert_paragraph_before() if paragraph.text.strip() else paragraph
+        if below and cell.paragraphs[-1].text.strip():
+            holder = cell.add_paragraph()
+        else:
+            holder = paragraph.insert_paragraph_before() if paragraph.text.strip() else paragraph
         holder.alignment = WD_ALIGN_PARAGRAPH.CENTER
         holder.add_run().add_picture(_BytesIO(data), width=Pt(width))
     except Exception:
@@ -7512,6 +7520,104 @@ def _capture_flow(
     return _positioned(fallback or _capture_page, page, plumber_page, background_xrefs, furniture, schema, page_number, notes, options, repair)
 
 
+def _capture_form(
+    page: fitz.Page,
+    plumber_page,
+    background_xrefs: set[int],
+    furniture: set[tuple[str, str]],
+    schema: _ColumnSchema,
+    page_number: int,
+    notes: list[str],
+    options: WordOptions,
+    repair: str = "",
+    fallback=None,
+) -> WordPage:
+    """
+    A form, certificate or letter printed as one picture, with its values
+    typed over it, as an editable page: the printed words, the typed
+    values, the table and the logos, each as Word has them. A page the
+    rebuild cannot read well stays in the faithful layout.
+    """
+    record = _rebuilt_form(page, page_number, notes, repair)
+    if record is not None:
+        return record
+    return (fallback or _capture_faithful)(
+        page, plumber_page, background_xrefs, furniture, schema, page_number, notes, options, repair
+    )
+
+
+def _rebuilt_form(page, page_number: int, notes: list[str], repair: str = "") -> WordPage | None:
+    if os.environ.get("PDF_TOOL_FORM_REBUILD", "1") == "0":
+        return None
+    from core import faithful, scan_rebuild
+    from core.flow_layout import blocks_from_faithful, page_flows_well
+
+    try:
+        rebuilt = scan_rebuild.rebuild_form_page(page)
+    except Exception as exc:
+        notes.append(f"Page {page_number}: the form could not be rebuilt ({exc}).")
+        return None
+    if rebuilt is None:
+        return None
+    try:
+        payload = faithful.read_page(rebuilt.page, repair, background=False)
+        if payload is None or not (payload.lines or payload.tables):
+            return None
+        # A page of fields on dotted lines has its place for every value and
+        # no table: written as paragraphs it falls apart, so it stays as it
+        # is printed. A page built round a ruled table reads as text.
+        area = float(page.rect.width) * float(page.rect.height)
+        tabled = sum((t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1]) for t in payload.tables if t.rows) >= 0.25 * area
+        flows, why = page_flows_well(rebuilt.page, payload)
+        if not (tabled or flows):
+            notes.append(f"Page {page_number}: the form stays as printed ({why}).")
+            return None
+        if os.environ.get("PDF_TOOL_FORM_WRITER", "faithful") == "faithful":
+            laid = faithful.read_page(rebuilt.page, repair, background=True)
+            if laid is not None and (laid.lines or laid.tables):
+                notes.append(
+                    f"Page {page_number}: a form printed as one picture; its printed words were read from the picture "
+                    "and its table rebuilt. Values that could not be read for sure stay as pictures of themselves."
+                )
+                record = WordPage(page_number, [], float(page.rect.width), float(page.rect.height), kind="digital")
+                record.faithful = laid
+                return record
+        blocks = _without_running_pictures(rebuilt.page, blocks_from_faithful(rebuilt.page, payload))
+        for block in blocks:
+            if isinstance(block, TableBlock):
+                block.grow = True
+                source = next((t for t in payload.tables if tuple(round(v, 1) for v in t.bbox) == tuple(round(v, 1) for v in block.bbox)), None)
+                if source is not None and getattr(source, "heights", None) and len(source.heights) == len(block.rows):
+                    block.min_heights = [float(h) * 0.85 for h in source.heights]
+            else:
+                # The form's own type is narrower and taller than Word's: its
+                # airy line spacing, kept in Word's face, runs the page over
+                # onto a second sheet. One printed page stays one page.
+                pitch = getattr(block, "pitch_ratio", None)
+                if pitch:
+                    block.pitch_ratio = min(float(pitch), 1.5)
+                if getattr(block, "gap_before", 0.0):
+                    block.gap_before = min(float(block.gap_before), 8.0)
+    except Exception as exc:
+        notes.append(f"Page {page_number}: the rebuilt form could not be read ({exc}).")
+        return None
+    finally:
+        try:
+            rebuilt.document.close()
+        except Exception:
+            pass
+    notes.append(
+        f"Page {page_number}: a form printed as one picture; its printed words were read from the picture "
+        "and its table rebuilt. Values that could not be read for sure stay as pictures of themselves."
+    )
+    record = WordPage(page_number, blocks, float(page.rect.width), float(page.rect.height), kind="digital")
+    # A printed form is a fixed design: each paragraph, the table and every
+    # logo stay where the page has them, in frames, so the page cannot
+    # grow onto a second sheet in Word's wider face.
+    record.frames = True
+    return record
+
+
 def _rebuilt_scan(page, page_number: int, notes: list[str], repair: str = "") -> WordPage | None:
     """
     A neat scanned page (a printed letter, a report) rebuilt as a text page.
@@ -7891,6 +7997,15 @@ def read_word_build(
                         if number in (getattr(options, "picture_pages", None) or ()):
                             # Read from its picture: the positioned reader does that.
                             capture = _capture_page
+                        elif (
+                            use_faithful
+                            and not faithful_mode
+                            and getattr(options, "flow", True)
+                            and reason.startswith("full-page picture with text typed over it")
+                        ):
+                            # A printed form: its words and table are rebuilt
+                            # from the picture as editable text.
+                            capture = functools.partial(_capture_form, fallback=_capture_faithful)
                         elif use_faithful:
                             capture = _capture_faithful
                         elif getattr(options, "flow", True) and not faithful_mode:

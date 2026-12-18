@@ -77,6 +77,8 @@ class RebuiltTable:
     spans: list[list[tuple[int, int]]] = field(default_factory=list)
     # Pictures printed inside cells: (row, column, image bytes, width pt, height pt).
     images: list[tuple] = field(default_factory=list)
+    # The cells whose picture is printed under their words.
+    images_below: set = field(default_factory=set)
     # Styled runs per cell, {(row, column): [(text, bold, italic, colour)]}.
     styles: dict = field(default_factory=dict)
     # Every cell's text centred (cards).
@@ -464,8 +466,20 @@ def split_open_spans(row: list[tuple[int, int]], columns: list[float], top: floa
     return out
 
 
-def cell_pictures(page: fitz.Page, columns: list[float], rows_y: list[float], cells: list[list[tuple[int, int]]]) -> list[tuple]:
-    """Pictures that sit inside one cell of a ruled table, as (row, column, bytes, w, h)."""
+def cell_pictures(
+    page: fitz.Page,
+    columns: list[float],
+    rows_y: list[float],
+    cells: list[list[tuple[int, int]]],
+    atoms: list | None = None,
+    below: set | None = None,
+) -> list[tuple]:
+    """
+    Pictures that sit inside one cell of a ruled table, as (row, column, bytes, w, h).
+
+    With the page's letters, `below` collects the cells whose picture is
+    printed under the cell's words (a value under its label).
+    """
     found: list[tuple] = []
     try:
         from core.docx_converter import _image_bytes
@@ -479,7 +493,9 @@ def cell_pictures(page: fitz.Page, columns: list[float], rows_y: list[float], ce
         if not box or not xref:
             continue
         x0, y0, x1, y1 = (float(v) for v in box)
-        if x1 - x0 < 12 or y1 - y0 < 12:
+        # A dot or a rule's sliver is no picture; a value kept as a picture
+        # of itself (one line of print, wide and low) is.
+        if max(x1 - x0, y1 - y0) < 12 or min(x1 - x0, y1 - y0) < 5:
             continue
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         for r, row in enumerate(cells):
@@ -509,6 +525,13 @@ def cell_pictures(page: fitz.Page, columns: list[float], rows_y: list[float], ce
                 if width > limit:
                     width, height = limit, height * limit / width
                 found.append((r, first, data, width, height))
+                if atoms and below is not None:
+                    inside = [
+                        (a.y0 + a.y1) / 2 for a in atoms
+                        if left <= (a.x0 + a.x1) / 2 <= right and top <= (a.y0 + a.y1) / 2 <= bottom
+                    ]
+                    if inside and cy > sum(inside) / len(inside):
+                        below.add((r, first))
     return found
 
 
@@ -679,11 +702,11 @@ def _rebuild_rules(page: fitz.Page, region: ImageRegion) -> RebuiltTable | None:
             rtl=_page_rtl(page),
             notes=[f"ruled table: {region.reason}"],
             spans=[list(row) for row in cells],
-            images=cell_pictures(page, columns, rows_y, cells),
             styles=styles,
             aligns=aligns,
             rule_edges="rows" if row_ruled else "",
         )
+        table.images = cell_pictures(page, columns, rows_y, cells, atoms, table.images_below)
         return table
     return None
 
