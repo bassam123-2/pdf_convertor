@@ -2665,6 +2665,13 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
         words.append((text, x0, y0, x1, y1, line_index, conf))
     if not words:
         return []
+    from core import ocr_mend
+
+    lexicon = ocr_mend.active()
+    if lexicon is not None:
+        # A doubtful word one letter off a word the document prints for
+        # sure is that word (a decorative heading face misread).
+        words = [(lexicon.mend(item[0], item[6]),) + tuple(item[1:]) for item in words]
     # The reader's own lines: words of one printed line share its baseline,
     # and a header line just above is not pulled into it. A reader line that
     # spans two printed lines (rare) is split where the words sit apart.
@@ -7989,6 +7996,7 @@ def read_word_build(
             for plan in counts["page_plans"]
         ]
         background_xrefs = _running_backgrounds(document_pdf)
+        _learn_scan_words(document_pdf, sorted(selected))
         chrome = _read_chrome(document_pdf, [number - 1 for number in sorted(selected)])
         schema = _ColumnSchema()
         selected_numbers = sorted(number for number in selected)
@@ -8114,8 +8122,40 @@ def read_word_build(
         _collect_font_report(pages, counts)
         _mark_continued_table_headers(pages)
     finally:
+        from core import ocr_mend
+
+        ocr_mend.activate(None)
         _close_readers(document_pdf, plumber)
     return WordBuild(pages, page_count, counts, chrome, options)
+
+
+def _learn_scan_words(document_pdf, numbers: list[int]) -> None:
+    """
+    The words a scanned document prints for sure, so a doubtful word the
+    page reader returns can be mended from them (see core.ocr_mend).
+
+    Each scanned page is read once here; the reader keeps its words by the
+    picture, so reading the page again later costs nothing.
+    """
+    from core import ocr_mend, scan_rebuild
+
+    ocr_mend.activate(None)
+    if os.environ.get("PDF_TOOL_OCR_MEND", "1") == "0":
+        return
+    seen: list[tuple[str, float]] = []
+    for number in numbers:
+        try:
+            page = document_pdf[number - 1]
+            if (page.get_text("text") or "").strip():
+                continue
+            level = scan_rebuild.straightened(page)
+            target = level[1] if level else page
+            for atom in _ocr_word_atoms(target):
+                seen.append(((atom.text or "").strip(), float(getattr(atom, "conf", 0.0) or 0.0)))
+        except Exception:
+            continue
+    if seen:
+        ocr_mend.activate(ocr_mend.Lexicon(seen))
 
 
 def _checked_page(record, page, plumber_page, background_xrefs, furniture, schema, number, counts, options, fallback, was_faithful):
