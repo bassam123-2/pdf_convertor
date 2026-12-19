@@ -2619,6 +2619,10 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
     arabic_words = sum(1 for item in raw if _arabic_count(item[0]) >= 2)
     latin_words = sum(1 for item in raw if len(re.findall(r"[A-Za-z]", item[0])) >= 3 and not _arabic_count(item[0]))
     latin_page = latin_words >= max(5, arabic_words)
+    english_lines: dict[int, int] = {}
+    for item in raw:
+        if re.fullmatch(r"[A-Za-z][A-Za-z.\-']{3,}[.,:;)]?", item[0]):
+            english_lines[item[5]] = english_lines.get(item[5], 0) + 1
     for text, x0, y0, x1, y1, line_index, conf in raw:
         has_arabic = any(_is_arabic(char) for char in text)
         if latin_page and conf < 55 and len(re.findall(r"[A-Za-z\u0600-\u06FF]", text)) <= 3:
@@ -2633,7 +2637,12 @@ def _ocr_word_atoms(page: fitz.Page, clip: fitz.Rect | None = None) -> list[_Ato
                 # An English page: a word is kept unless it is mostly signs.
                 if letters < max(1, len(text.strip()) * 0.5):
                     continue
-            elif not re.fullmatch(r"[A-Za-z][A-Za-z.\-']{3,}[.,:;)]?", text):
+            elif not re.fullmatch(r"[A-Za-z][A-Za-z.\-']{3,}[.,:;)]?", text) and not (
+                # A short word ("is", "to", "the") in a line of English
+                # words is part of a sentence, not a wordmark's scrap.
+                english_lines.get(line_index, 0) >= 2
+                and re.fullmatch(r"[A-Za-z][A-Za-z.\-']{0,3}[.,:;)]?", text)
+            ):
                 # An Arabic page: a whole English word stays, a scrap of
                 # a wordmark ("2i?3O") does not.
                 continue
@@ -7493,6 +7502,18 @@ def _capture_flow(
         # No text layer: a scan, or a page printed with "Print to PDF" whose
         # letters are drawn as shapes. Its words are read from the page
         # picture and flow as paragraphs; its photos stay photos.
+        level = None
+        try:
+            from core.scan_rebuild import straightened
+
+            level = straightened(page)
+        except Exception as exc:
+            notes.append(f"Page {page_number}: the scan could not be straightened ({exc}).")
+        if level is not None:
+            # A phone scan turned a little, by more at one end of the sheet
+            # than the other: its lines are made level before they are read.
+            notes.append(f"Page {page_number}: the scan was tilted; its lines were levelled before reading.")
+            page = level[1]
         form = None
         try:
             if faithful.looks_like_form(page):
@@ -7506,6 +7527,12 @@ def _capture_flow(
             return record
         rebuilt = _rebuilt_scan(page, page_number, notes, repair)
         if rebuilt is not None:
+            return rebuilt
+        # A scanned Arabic letter: its words are read from the picture and
+        # written where the page has them, its logo stays a picture.
+        rebuilt = _rebuilt_form(page, page_number, notes, repair, scanned=True)
+        if rebuilt is not None:
+            rebuilt.kind = "scan"
             return rebuilt
         try:
             payload = faithful.read_page(page, repair, background=False, from_picture=True)
@@ -7546,14 +7573,44 @@ def _capture_form(
     )
 
 
-def _rebuilt_form(page, page_number: int, notes: list[str], repair: str = "") -> WordPage | None:
+def _value_column(payload, height: float) -> bool:
+    """
+    True when the page sets values in a column beside their labels (a
+    letter's "Date: ... / Amount: ..." block): five or more lines share the
+    inner edge of a piece of text that has another piece beside it.
+    """
+    from collections import Counter
+
+    body = [line for line in payload.lines if (line.text or "").strip() and 0.05 * height < line.y0 < 0.85 * height]
+    rows: list[list] = []
+    for line in sorted(body, key=lambda item: (item.y0 + item.y1) / 2):
+        middle = (line.y0 + line.y1) / 2
+        if rows and abs(middle - (rows[-1][0].y0 + rows[-1][0].y1) / 2) <= max(2.0, (line.y1 - line.y0) * 0.4):
+            rows[-1].append(line)
+        else:
+            rows.append([line])
+    edges: Counter = Counter()
+    for row in rows:
+        if len(row) < 2:
+            continue
+        row.sort(key=lambda item: item.x0)
+        for piece in row[:-1]:
+            edges[round(piece.x1 / 4)] += 1
+        for piece in row[1:]:
+            edges[round(piece.x0 / 4)] += 1
+    # Neighbouring 4 pt bins are one edge.
+    best = max((edges[key - 1] + edges[key] + edges[key + 1] for key in edges), default=0)
+    return best >= 5
+
+
+def _rebuilt_form(page, page_number: int, notes: list[str], repair: str = "", scanned: bool = False) -> WordPage | None:
     if os.environ.get("PDF_TOOL_FORM_REBUILD", "1") == "0":
         return None
     from core import faithful, scan_rebuild
     from core.flow_layout import blocks_from_faithful, page_flows_well
 
     try:
-        rebuilt = scan_rebuild.rebuild_form_page(page)
+        rebuilt = scan_rebuild.rebuild_form_page(page, scanned=scanned)
     except Exception as exc:
         notes.append(f"Page {page_number}: the form could not be rebuilt ({exc}).")
         return None
@@ -7572,10 +7629,23 @@ def _rebuilt_form(page, page_number: int, notes: list[str], repair: str = "") ->
         if not (tabled or flows):
             notes.append(f"Page {page_number}: the form stays as printed ({why}).")
             return None
-        if os.environ.get("PDF_TOOL_FORM_WRITER", "faithful") == "faithful":
+        # A scanned page of running text (articles, a report) flows as
+        # paragraphs; a scanned letter or form of labels and values keeps
+        # its layout, its values beside their labels.
+        writer = os.environ.get("PDF_TOOL_FORM_WRITER", "faithful")
+        drawn = int(getattr(rebuilt, "fills", 0) or 0) >= 4 or int(getattr(rebuilt, "lines", 0) or 0) >= 6
+        if scanned and (tabled or drawn or not _value_column(payload, float(page.rect.height))):
+            # Only a scanned letter of labels and values is rebuilt here; a
+            # scanned page of running text or a table is read by the
+            # ordinary scan reader, which flows it as paragraphs.
+            return None
+        if writer == "faithful":
             laid = faithful.read_page(rebuilt.page, repair, background=True)
             if laid is not None and (laid.lines or laid.tables):
                 notes.append(
+                    f"Page {page_number}: a scanned page; its words were read from the picture and written where "
+                    "the page has them. Its logos stay pictures."
+                    if scanned else
                     f"Page {page_number}: a form printed as one picture; its printed words were read from the picture "
                     "and its table rebuilt. Values that could not be read for sure stay as pictures of themselves."
                 )

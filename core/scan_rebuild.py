@@ -52,6 +52,8 @@ class _Word:
     size: float = 10.0
     baseline: float = 0.0
     on_fill: bool = False
+    # The largest size the line spacing leaves room for (0: no limit).
+    cap: float = 0.0
 
 
 @dataclass
@@ -347,6 +349,13 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
             elif bold_share <= 0.2 and row_ratio:
                 for word in row:
                     word.bold = False
+            elif len(row) >= 4 and row_ratio:
+                # A photographed page is lit unevenly: a word is bold only
+                # when it stands out from its own line too.
+                middle = float(np.median(row_ratio))
+                for word in row:
+                    ratio = word.stroke / max(1.0, (word.y1 - word.y0) * _ZOOM) if word.stroke > 0 else 0.0
+                    word.bold = word.bold and ratio > middle * 1.25
         _short_words_follow(row)
         # A bold heading is printed in one colour: words the scan shows a
         # shade darker or lighter take the line's colour.
@@ -391,6 +400,9 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
         for word in row:
             word.size = size
             word.baseline = baseline
+    # Type is never taller than its lines are apart: lines set close (a
+    # bank's small print) read back as one line when written larger.
+    _fit_line_pitch(rows)
     # A numbered list sets every item's lead-in the same way: when most of
     # them read bold, the few that read thin are bold too.
     numbered = [item for item in leads if re.fullmatch(r"[(\[]?\d{1,3}[.)]", item[0][0].text)]
@@ -399,6 +411,34 @@ def _size_and_weight(image, words: list[_Word], paper: tuple) -> None:
             if not lead and row[span[0]].text[:1].isupper():
                 _set_lead(row, span, True)
     _snap_sizes(words)
+
+
+def _fit_line_pitch(rows: list[list[_Word]]) -> None:
+    """Each line's size at most its distance to the next line above or below that runs alongside it, over 1.15."""
+    def middle(row):
+        return sorted((w.y0 + w.y1) / 2 for w in row)[len(row) // 2]
+
+    placed = [row for row in rows if row]
+    for row in placed:
+        left, right = min(w.x0 for w in row), max(w.x1 for w in row)
+        base = middle(row)
+        pitch = None
+        for other in placed:
+            if other is row:
+                continue
+            o_left, o_right = min(w.x0 for w in other), max(w.x1 for w in other)
+            if min(right, o_right) - max(left, o_left) < 0.3 * min(right - left, o_right - o_left):
+                continue  # side by side, not one above the other
+            distance = abs(middle(other) - base)
+            if distance > 0.5 and (pitch is None or distance < pitch):
+                pitch = distance
+        if pitch is None:
+            continue
+        cap = pitch / 1.15
+        for word in row:
+            word.cap = cap
+            if word.size > cap:
+                word.size = max(cap, word.size * 0.6)
 
 
 def _lead_span(row: list[_Word]) -> tuple[int, int] | None:
@@ -454,7 +494,7 @@ def _snap_sizes(words: list[_Word]) -> None:
     counts = Counter(round(w.size * 2) / 2 for w in words)
     common = [size for size, n in counts.most_common() if n >= 8]
     for word in words:
-        near = [size for size in common if abs(size - word.size) <= word.size * 0.12]
+        near = [size for size in common if abs(size - word.size) <= word.size * 0.12 and not (word.cap and size > word.cap)]
         if near:
             word.size = max(near, key=lambda size: counts[size])
         else:
@@ -525,15 +565,21 @@ def _baseline(image, row: list[_Word], paper: tuple) -> float:
     band = _clip(image, min(w.x0 for w in row), top, max(w.x1 for w in row), bottom)
     if band.size == 0:
         return bottom - (bottom - top) * 0.22
-    behind = paper
-    corners = np.concatenate([band[:2].reshape(-1, 3), band[-2:].reshape(-1, 3)])
-    if len(corners):
-        behind = tuple(int(v) for v in np.median(corners, axis=0))
+    # The ground is what most of the band shows (paper, or a bar's colour).
+    # Its edge rows are no sample: in small print set close they hold the
+    # next lines' letters.
+    behind = tuple(int(v) for v in np.median(band.reshape(-1, 3), axis=0))
     ink = (_distance(band, behind) > 90).sum(axis=1)
     if ink.max() <= 0:
         return bottom - (bottom - top) * 0.22
-    rows = np.where(ink >= ink.max() * 0.3)[0]
-    return top + (int(rows[-1]) + 1) / _ZOOM
+    # Down from the line's densest rows to where the ink falls away: the
+    # tall letters of the next line, set close, may reach into the band's
+    # foot and are not this line's.
+    peak = int(np.argmax(ink))
+    below = np.where(ink[peak:] < ink.max() * 0.3)[0]
+    if len(below):
+        return top + (peak + int(below[0])) / _ZOOM
+    return top + len(ink) / _ZOOM
 
 
 def _rules(image, words: list[_Word], fills: list[tuple], paper: tuple) -> list[tuple]:
@@ -1315,6 +1361,26 @@ def _marks_within_cells(image, paper: tuple, marks: list[tuple], rules: list[tup
     return out
 
 
+def _keep_apart(words: list[_Word]) -> None:
+    """
+    Words of one line read from a picture nearly touch. Written again each
+    keeps clear of its neighbours by a space's width, so the text read back
+    has its spaces: "abovetransaction" was two words.
+    """
+    for row in _lines_of(words):
+        for left, right in zip(row, row[1:]):
+            size = max(left.size, right.size)
+            gap = right.x0 - left.x1
+            want = 0.45 * size
+            if gap >= want or right.x0 <= left.x0 or right.x1 <= left.x1:
+                continue
+            short = (want - gap) / 2.0
+            # Never more than a fifth of either word.
+            short = min(short, 0.2 * (left.x1 - left.x0), 0.2 * (right.x1 - right.x0))
+            left.x1 -= short
+            right.x0 += short
+
+
 def _arabic_baselines(words: list[_Word]) -> None:
     """
     An Arabic word's box runs from its tallest letter to its lowest tail;
@@ -1338,14 +1404,18 @@ def _arabic_baselines(words: list[_Word]) -> None:
                 word.baseline = word.y0 + 0.72 * (word.y1 - word.y0)
 
 
-def rebuild_form_page(page: fitz.Page) -> Rebuilt | None:
-    """A page-sized printed picture with values typed over it, as a text page; None to keep it faithful."""
+def rebuild_form_page(page: fitz.Page, scanned: bool = False) -> Rebuilt | None:
+    """
+    A page-sized printed picture with values typed over it, as a text page;
+    None to keep it faithful. With `scanned`, a page that is only a picture
+    (a scanned letter): every word is read from the picture.
+    """
     from core import faithful
 
     if _arabic_face() is None:
         return None
     payload = faithful.read_page(page, "", background=True)
-    if payload is None or not payload.background or not payload.lines:
+    if payload is None or not payload.background or not (payload.lines or scanned):
         return None
     width, height = float(page.rect.width), float(page.rect.height)
     # The page without its typed words: the printed form, and the values
@@ -1382,6 +1452,18 @@ def rebuild_form_page(page: fitz.Page) -> Rebuilt | None:
         or word.conf < 70
         or not any(char.isalnum() for char in word.text)
     ]
+    if tiny:
+        # A list number ("١.") or a bracket in a line of ordinary words is
+        # part of that line, not a scrap of a logo.
+        small = set(map(id, tiny))
+        for row in _lines_of(printed):
+            plain = [w for w in row if id(w) not in small]
+            if len(plain) < 2:
+                continue
+            for word in row:
+                if id(word) in small and word.conf >= 40 and word.y1 - word.y0 >= 0.4 * usual:
+                    small.discard(id(word))
+        tiny = [word for word in tiny if id(word) in small]
     if tiny:
         rest = [word for word in printed if word not in tiny]
         # The logos as they are with every word taken out: a word beside
@@ -1458,6 +1540,7 @@ def rebuild_form_page(page: fitz.Page) -> Rebuilt | None:
         if png:
             out.insert_image(fitz.Rect(box), stream=png, keep_proportion=False, overlay=True)
     placed: set[str] = set()
+    _keep_apart(printed + typed)
     for word in printed + typed:
         if _ARABIC.search(word.text) or _DIGITS.search(word.text) and not re.search(r"[A-Za-z]", word.text):
             _write_arabic(out, word, placed)
@@ -1469,11 +1552,100 @@ def rebuild_form_page(page: fitz.Page) -> Rebuilt | None:
         natural = measure.text_length(word.text, fontsize=word.size)
         if natural <= 0:
             continue
-        stretch = max(0.6, min(1.3, (word.x1 - word.x0) / natural))
-        origin = fitz.Point(word.x0, word.baseline or word.y1 - (word.y1 - word.y0) * 0.22)
+        # Never stretched: a stretched word reads back as another size of
+        # type. A word too long for its box is set closer, letter by letter.
+        stretch = max(0.6, min(1.0, (word.x1 - word.x0) / natural))
+        baseline = word.baseline or word.y1 - (word.y1 - word.y0) * 0.22
+        x = word.x0
         try:
-            out.insert_text(origin, word.text, fontname=font, fontsize=word.size, color=word.color,
-                            morph=(origin, fitz.Matrix(stretch, 1.0)))
+            if stretch >= 0.999:
+                out.insert_text(fitz.Point(x, baseline), word.text, fontname=font, fontsize=word.size, color=word.color)
+                x += natural
+            else:
+                for char in word.text:
+                    out.insert_text(fitz.Point(x, baseline), char, fontname=font, fontsize=word.size, color=word.color)
+                    x += measure.text_length(char, fontsize=word.size) * stretch
+            # A real space after the word: read back, words never run together.
+            out.insert_text(fitz.Point(x, baseline), " ", fontname=font, fontsize=word.size, color=word.color)
         except Exception:
             continue
     return Rebuilt(document, out, len(printed) + len(typed), len(fills), len(rules), len(marks))
+
+
+def _strip_tilt(ink) -> float:
+    """The turn, in degrees, that makes the lines of print in a strip run level (projection profile)."""
+    import cv2
+    import numpy as np
+
+    height, width = ink.shape
+    best, angle = -1.0, 0.0
+    # Coarse, then fine around the best.
+    for step, span, around in ((0.25, 3.0, 0.0), (0.05, 0.25, None)):
+        centre = angle if around is None else around
+        for value in np.arange(centre - span, centre + span + 1e-9, step):
+            turn = cv2.getRotationMatrix2D((width / 2, height / 2), float(value), 1.0)
+            rotated = cv2.warpAffine(ink, turn, (width, height), flags=cv2.INTER_NEAREST)
+            rows = rotated.sum(axis=1).astype(np.float64)
+            score = float(((rows[1:] - rows[:-1]) ** 2).sum())
+            if score > best:
+                best, angle = score, float(value)
+    return angle
+
+
+def straightened(page: fitz.Page) -> tuple | None:
+    """
+    A scanned page photographed a little askew or bent, with its lines of
+    print made level: (document, page), or None when it is level already
+    or is not a plain scan.
+
+    A phone scan is often turned by a different amount at the top and at
+    the bottom of the sheet. Across the page a line then drifts by more
+    than the gap between lines, and the reader joins words of two lines.
+    The tilt is measured in bands down the page and each band is levelled
+    by its own amount.
+    """
+    import cv2
+    import numpy as np
+
+    try:
+        if page.get_text("text").strip():
+            return None
+        infos = page.get_image_info() or []
+    except Exception:
+        return None
+    area = float(page.rect.width * page.rect.height) or 1.0
+    if not infos or max(fitz.Rect(i["bbox"]).get_area() for i in infos) < 0.85 * area:
+        return None
+    zoom = 2.0
+    pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False, colorspace=fitz.csRGB)
+    image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.stride)[:, : pixmap.width * 3]
+    image = image.reshape(pixmap.height, pixmap.width, 3).copy()
+    grey = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    ink = (grey < 140).astype(np.uint8)
+    height, width = grey.shape
+    bands = 8
+    middles: list[float] = []
+    tilts: list[float] = []
+    for index in range(bands):
+        top, bottom = height * index // bands, height * (index + 1) // bands
+        part = ink[top:bottom]
+        if part.mean() < 0.01:
+            continue  # blank: nothing to measure
+        middles.append((top + bottom) / 2.0)
+        tilts.append(_strip_tilt(part))
+    if len(middles) < 2 or max(abs(t) for t in tilts) < 0.2:
+        return None
+    if max(abs(t) for t in tilts) > 4.0:
+        return None  # a picture turned on purpose, or no lines of print
+    fit = np.polyfit(middles, tilts, min(2, len(middles) - 1))
+    rows, columns = np.mgrid[0:height, 0:width].astype(np.float32)
+    turn = np.deg2rad(np.clip(np.polyval(fit, rows[:, 0]), -4.0, 4.0))[:, None].astype(np.float32)
+    source_rows = (rows + (columns - width / 2.0) * np.tan(turn)).astype(np.float32)
+    level = cv2.remap(image, columns, source_rows, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    ok, encoded = cv2.imencode(".jpg", cv2.cvtColor(level, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        return None
+    document = fitz.open()
+    out = document.new_page(width=float(page.rect.width), height=float(page.rect.height))
+    out.insert_image(out.rect, stream=encoded.tobytes(), keep_proportion=False)
+    return document, out
