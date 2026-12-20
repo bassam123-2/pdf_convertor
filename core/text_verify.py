@@ -417,6 +417,10 @@ def verify_build(pdf_path, build, password: str = "", progress=None, cancel=None
     try:
         if document.needs_pass and password:
             document.authenticate(password)
+        if document is not pdf_path:
+            from core.pdf_loader import upright_pages
+
+            upright_pages(document)
         records = [record for record in build.pages if getattr(record, "number", 0)]
         total = len(records)
         for done, record in enumerate(records, 1):

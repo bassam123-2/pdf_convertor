@@ -36,7 +36,36 @@ def open_document(path: str | Path, password: str = "") -> fitz.Document:
     if document.needs_pass and not document.authenticate(password or ""):
         document.close()
         raise PermissionError("password")
+    try:
+        document.turned_upright = upright_pages(document)
+    except Exception:
+        pass
     return document
+
+
+def upright_pages(document: fitz.Document) -> bool:
+    """
+    Turn each page stored on its side (a /Rotate flag) upright in memory.
+
+    A sheet printed in landscape is often stored as a portrait page with a
+    turn of 90 degrees. Its text then reads as vertical lines in the page's
+    own coordinates, and every reader would leave it in the picture. Baked
+    in, the page looks the same and its text runs across. The file on disk
+    is not changed. True when a page was turned.
+    """
+    turned = False
+    try:
+        pages = list(document)  # a locked file gives no pages until opened
+    except Exception:
+        return False
+    for page in pages:
+        try:
+            if page.rotation:
+                page.remove_rotation()
+                turned = True
+        except Exception:
+            continue
+    return turned
 
 
 def close_document(document: fitz.Document | None) -> None:

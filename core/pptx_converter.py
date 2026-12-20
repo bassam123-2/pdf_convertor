@@ -1032,6 +1032,9 @@ def _convert(source: Path, target: Path, password: str, mode: str, pages: str, p
     try:
         if document.needs_pass and not document.authenticate(password or ""):
             raise PptxError("الملف محمي بكلمة مرور، وكلمة المرور غير صحيحة.")
+        from core.pdf_loader import upright_pages
+
+        upright_pages(document)
         if document.page_count < 1:
             raise PptxError("الملف لا يحتوي على صفحات.")
         chosen = parse_pages(pages, document.page_count)

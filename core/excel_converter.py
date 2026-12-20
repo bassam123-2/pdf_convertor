@@ -8640,6 +8640,9 @@ def crop_context_png(
         return b""
     document = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
+        from core.pdf_loader import upright_pages
+
+        upright_pages(document)
         if page_number > document.page_count:
             return b""
         page = document.load_page(page_number - 1)
@@ -8680,6 +8683,9 @@ def crop_row_png(pdf_bytes: bytes, page_number: int, plate: str) -> bytes:
         return b""
     document = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
+        from core.pdf_loader import upright_pages
+
+        upright_pages(document)
         if page_number > document.page_count:
             return b""
         page = document.load_page(page_number - 1)

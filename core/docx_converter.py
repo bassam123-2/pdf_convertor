@@ -7160,7 +7160,14 @@ def _open_readers(source: Path, password: str):
         import pdfplumber
 
         kwargs = {"password": password} if password else {}
-        plumber = pdfplumber.open(str(source), **kwargs)
+        if getattr(document_pdf, "turned_upright", False):
+            # The pages were turned upright in memory; pdfplumber reads the
+            # same upright copy, so both readers agree on where things are.
+            import io
+
+            plumber = pdfplumber.open(io.BytesIO(document_pdf.tobytes()), **kwargs)
+        else:
+            plumber = pdfplumber.open(str(source), **kwargs)
     except Exception:
         plumber = None
     return document_pdf, plumber

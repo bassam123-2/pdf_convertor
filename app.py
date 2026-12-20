@@ -610,6 +610,7 @@ def _run_word(uploaded, password: str, options: WordOptions, verify: bool = Fals
     }
     if verify:
         st.session_state[_WORD_RESULT]["verify"] = _verify_word(uploaded.getvalue(), password or "", build)
+        _auto_fix(st.session_state[_WORD_RESULT])
     st.toast(_t("تم إنشاء ملف وورد", "Word file ready"))
 
 
@@ -629,9 +630,12 @@ def _verify_word(pdf_bytes: bytes, password: str, build) -> dict | None:
         bar.progress(done / max(1, total), text=_t(f"التحقق من النص: صفحة {done} من {total}", f"Checking the text: page {done} of {total}"))
 
     try:
+        from core.pdf_loader import upright_pages
+
         document = fitz.open(stream=pdf_bytes, filetype="pdf")
         if document.needs_pass:
             document.authenticate(password)
+        upright_pages(document)
         verdicts = text_verify.verify_build(document, build, progress=progress)
         document.close()
     except Exception as exc:
@@ -639,6 +643,57 @@ def _verify_word(pdf_bytes: bytes, password: str, build) -> dict | None:
         return {"error": str(exc)}
     bar.empty()
     return {"summary": text_verify.summary(verdicts), "verdicts": verdicts}
+
+
+def _auto_fix(result: dict) -> None:
+    """
+    Mend what the text check found, where the page picture settles it.
+
+    A page whose text does not match its picture is read again from the
+    picture, and kept only when it then agrees better. A turned-around
+    number, or a word the picture shows for sure (read twice alike), is
+    changed in the Word file. Every change is listed for a glance.
+    """
+    check = result.get("verify") or {}
+    summary = check.get("summary")
+    if not summary:
+        return
+    weak = [page for page in summary.get("weak_pages") or [] if page not in (result.get("picture_pages") or [])]
+    if weak and result.get("options") is not None:
+        before = {key: result.get(key) for key in ("bytes", "counts", "build", "options", "verify", "picture_pages", "revision")}
+        _reread_from_picture(result, weak)
+        after = (result.get("verify") or {}).get("summary")
+        if not after or after.get("rate", 0.0) < summary.get("rate", 0.0):
+            result.update(before)  # the picture reading was no better
+        else:
+            result["auto_reread"] = weak
+    check = result.get("verify") or {}
+    verdicts = check.get("verdicts")
+    if not verdicts:
+        return
+    try:
+        import fitz
+
+        from core import auto_fix, text_verify
+        from core.pdf_loader import upright_pages
+
+        document = fitz.open(stream=result["pdf"], filetype="pdf")
+        if document.needs_pass:
+            document.authenticate(result.get("password") or "")
+        upright_pages(document)
+        build = result["build"]
+        everything = "\n".join(text_verify.page_text(record, build.chrome) for record in build.pages)
+        with st.spinner(_t("جارٍ تصحيح ما تحسمه صورة الصفحة…", "Fixing what the page picture settles…")):
+            fixes = auto_fix.plan(document, verdicts, everything)
+            payload, done = auto_fix.apply(result["bytes"], fixes)
+        document.close()
+    except Exception:
+        return
+    if done:
+        auto_fix.settled(verdicts, done)
+        result["bytes"] = payload
+        result["fixes"] = done
+        check["summary"] = text_verify.summary(verdicts)
 
 
 def _reread_from_picture(result: dict, pages: list[int]) -> None:
@@ -656,6 +711,7 @@ def _reread_from_picture(result: dict, pages: list[int]) -> None:
             st.error(_t("تعذّرت إعادة القراءة: ", "Reading again failed: ") + _clip(str(exc)))
             return
     result.update({"bytes": payload, "counts": counts, "build": build, "options": options})
+    result.pop("fixes", None)
     result["revision"] = int(result.get("revision") or 0) + 1
     result["verify"] = _verify_word(result["pdf"], result.get("password") or "", build)
     result["picture_pages"] = list(options.picture_pages)
@@ -666,9 +722,12 @@ def _verify_crop(pdf_bytes: bytes, password: str, page: int, box: tuple) -> byte
     try:
         import fitz
 
+        from core.pdf_loader import upright_pages
+
         document = fitz.open(stream=pdf_bytes, filetype="pdf")
         if document.needs_pass:
             document.authenticate(password)
+        upright_pages(document)
         sheet = document[page - 1]
         rect = fitz.Rect(box)
         clip = fitz.Rect(rect.x0 - 60, rect.y0 - 6, rect.x1 + 60, rect.y1 + 6) & sheet.rect
@@ -694,6 +753,7 @@ def _show_verify(result: dict) -> None:
         st.caption(_t("تعذّر التحقق من النص: ", "The text check failed: ") + _clip(check["error"]))
         return
     summary = check["summary"]
+    _show_fixes(result)
     if result.get("picture_pages"):
         pages = ", ".join(str(item) for item in result["picture_pages"])
         st.info(_t(
@@ -722,6 +782,7 @@ def _show_verify(result: dict) -> None:
             icon=":material/document_scanner:",
         ):
             _reread_from_picture(result, weak)
+            _auto_fix(result)
             st.rerun()
     if numbers:
         st.error(_t(f"أرقام تختلف عن الأصل ({len(numbers)}): راجعها قبل الاعتماد على الملف.", f"Numbers that differ from the original ({len(numbers)}): review them before relying on the file."))
@@ -736,6 +797,40 @@ def _show_verify(result: dict) -> None:
     if words:
         with st.expander(_t(f"كلمات للمراجعة ({len(words)}) — قد يكون بعضها خطأ في القراءة الضوئية نفسها", f"Words to review ({len(words)}) — some may be OCR's own misreading"), expanded=not weak and len(words) <= 8):
             _verify_items(result, words)
+
+
+def _show_fixes(result: dict) -> None:
+    """What the converter mended by itself, each with its spot on the page."""
+    reread = result.get("auto_reread") or []
+    if reread:
+        pages = "، ".join(str(item) for item in reread) if not _en() else ", ".join(str(item) for item in reread)
+        st.success(_t(
+            f"نص الصفحات ({pages}) لم يطابق صورتها، فأُعيدت قراءتها من الصورة تلقائياً وصارت أقرب للأصل.",
+            f"The text of pages ({pages}) did not match their picture; they were read again from the picture automatically and now match it better.",
+        ))
+    fixes = result.get("fixes") or []
+    if not fixes:
+        return
+    st.success(_t(
+        f"صُحّح {len(fixes)} خطأ تلقائياً، بعد التأكد منه بقراءة الصورة مرتين. القائمة أدناه للاطلاع.",
+        f"{len(fixes)} mistakes were fixed automatically, each confirmed by reading the picture twice. The list is below for a glance.",
+    ))
+    with st.expander(_t(f"التصحيحات التلقائية ({len(fixes)})", f"Automatic fixes ({len(fixes)})"), expanded=False):
+        for fix in fixes[:60]:
+            left, right = st.columns([3, 2])
+            with left:
+                image = _verify_crop(result.get("pdf") or b"", result.get("password") or "", fix.page, fix.box)
+                if image:
+                    st.image(image, width="stretch")
+            with right:
+                label = _t("رقم مقلوب", "Reversed number") if fix.kind == "number" else _t("كلمة", "Word")
+                st.markdown(
+                    f"**{label}** · {_t('صفحة', 'page')} {fix.page}  \n"
+                    f"{_t('كان', 'Was')}: `{fix.before}`  \n"
+                    f"{_t('صار', 'Now')}: `{fix.after}`"
+                )
+        if len(fixes) > 60:
+            st.caption(_t(f"و{len(fixes) - 60} غيرها.", f"And {len(fixes) - 60} more."))
 
 
 def _verify_items(result: dict, items: list, limit: int = 40) -> None:

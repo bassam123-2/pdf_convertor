@@ -131,6 +131,10 @@ def table_is_usable(table: RebuiltTable) -> bool:
     if not rows:
         return False
     cols = max(len(row) for row in rows)
+    # Word holds at most 63 columns; a timeline of 90 day columns is a
+    # chart's grid: it stays drawn on the page, its words written over it.
+    if cols > 63:
+        return False
     # A geometric fallback that shards prose into dozens of columns is not a table.
     if cols >= 8 and len(rows) >= 12:
         return False
@@ -382,6 +386,12 @@ def rebuild_tables(page: fitz.Page, regions: list[ImageRegion] | None = None) ->
     for table in found:
         # The type size and family the PDF set the cells in, for the Word cells.
         table.text_size, table.text_font = _text_size(page, table.bbox)
+        if table.rows and max(len(row) for row in table.rows) > 63:
+            # Word holds at most 63 columns: a timeline of 90 day columns
+            # stays drawn on the page, its words written over it.
+            table.usable = False
+            table.fallback_png = b""
+            table.notes.append("A grid of more columns than Word allows stays drawn on the page.")
     return found
 
 
