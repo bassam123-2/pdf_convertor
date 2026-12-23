@@ -23,6 +23,8 @@ Two repairs, both independent of any one document:
 
 from __future__ import annotations
 
+from core.doc_key import document_key
+
 import re
 import unicodedata
 from collections import Counter
@@ -155,7 +157,7 @@ _DOCUMENT_WORDS: dict[tuple, Counter] = {}
 def document_vocabulary(page) -> Counter:
     """The vocabulary of the document a fitz page belongs to, read once."""
     document = page.parent
-    key = (id(document), getattr(document, "name", ""), document.page_count)
+    key = (document_key(document), getattr(document, "name", ""), document.page_count)
     if key not in _DOCUMENT_WORDS:
         texts = []
         for other in document:

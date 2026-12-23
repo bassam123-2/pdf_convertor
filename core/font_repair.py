@@ -22,6 +22,8 @@ a healthy font is left exactly as it was.
 
 from __future__ import annotations
 
+from core.doc_key import document_key
+
 import io
 import logging
 import os
@@ -408,7 +410,7 @@ _BY_CONTENT: dict[tuple, EmbeddedMap | None] = {}
 
 def embedded_map(document: fitz.Document, xref: int, pdf_name: str) -> EmbeddedMap | None:
     """Glyph id -> letters for one embedded TrueType/OpenType font, or None."""
-    marker = (id(document), getattr(document, "name", ""), xref)
+    marker = (document_key(document), getattr(document, "name", ""), xref)
     if marker in _EMBEDDED:
         return _EMBEDDED[marker]
     _EMBEDDED[marker] = None
@@ -496,7 +498,7 @@ _PAGE_MAPS: dict[tuple, dict[str, list[EmbeddedMap]]] = {}
 
 def page_maps(page: fitz.Page) -> dict[str, list[EmbeddedMap]]:
     """Compact font name (see _key_name) -> shape maps of its subsets on this page."""
-    marker = (id(page.parent), getattr(page.parent, "name", ""), page.number)
+    marker = (document_key(page.parent), getattr(page.parent, "name", ""), page.number)
     if marker in _PAGE_MAPS:
         return _PAGE_MAPS[marker]
     maps: dict[str, list[EmbeddedMap]] = {}

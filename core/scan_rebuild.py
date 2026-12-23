@@ -173,7 +173,27 @@ def _words(page: fitz.Page) -> list[_Word]:
         if not text:
             continue
         out.append(_Word(text, float(atom.x0), float(atom.y0), float(atom.x1), float(atom.y1), float(getattr(atom, "conf", 90.0) or 0.0)))
-    return out
+    return [word for word in out if not _separator(word, out)]
+
+
+def _separator(word: _Word, words: list[_Word]) -> bool:
+    """
+    A thin stroke between two words of a line ("YOUR | TRUSTED"), read as a
+    letter: one Latin letter far narrower than a letter of its height,
+    touching the words either side.
+    """
+    if len(word.text) != 1 or not word.text.isalpha() or word.text in "IlIi" or ord(word.text) > 0x24F:
+        return False
+    tall = max(1.0, word.y1 - word.y0)
+    if word.x1 - word.x0 >= 0.42 * tall:
+        return False
+    if word.conf < 90:
+        return True  # a stroke, read unsure as a letter
+    middle = (word.y0 + word.y1) / 2
+    beside = [other for other in words if other is not word and other.y0 <= middle <= other.y1]
+    left = any(-2.0 <= word.x0 - other.x1 <= 1.5 for other in beside)
+    right = any(-2.0 <= other.x0 - word.x1 <= 1.5 for other in beside)
+    return left and right
 
 
 def worth_rebuilding(words: list[_Word]) -> tuple[bool, str]:
@@ -687,8 +707,10 @@ def _gathered(boxes: list[tuple], rules: list[tuple], fills: list[tuple]) -> lis
     and is no longer drawn as a line.
     """
     def on_fill(box):
+        # On a bar, give or take the blur of its edge in the scan.
         x, y, w, h = box
-        return any(_px(f[0]) - 3 <= x and _px(f[1]) - 3 <= y and x + w <= _px(f[2]) + 3 and y + h <= _px(f[3]) + 3 for f in fills)
+        edge = max(3, _px(2.5))
+        return any(_px(f[0]) - edge <= x and _px(f[1]) - edge <= y and x + w <= _px(f[2]) + edge and y + h <= _px(f[3]) + edge for f in fills)
 
     def overlap(box, fill):
         x, y, w, h = box
@@ -771,6 +793,94 @@ def _span(boxes: list[tuple]) -> tuple:
     return (x0, y0, x1 - x0, y1 - y0)
 
 
+def _row_lines(across: list[tuple]) -> list[tuple]:
+    """
+    The row lines of a table drawn without column lines, faint in the scan
+    and broken into pieces where it was lightest. Three or more lines, one
+    under another, that start and end at the same place are such rows: each
+    is drawn whole, so the table reads as a table.
+    """
+    rows: list[list[tuple]] = []
+    for rule in sorted(across, key=lambda r: r[1]):
+        if rows and abs(rule[1] - rows[-1][-1][1]) <= 2.0:
+            rows[-1].append(rule)
+        else:
+            rows.append([rule])
+    # The table's frame: lines that run its whole width (two at least).
+    whole = [(min(r[0] for r in p), max(r[2] for r in p)) for p in rows]
+    whole = [(x0, x1) for x0, x1 in whole if x1 - x0 >= 200]
+    if len(whole) < 2:
+        return across
+    left = min(x0 for x0, _x1 in whole)
+    right = max(x1 for _x0, x1 in whole)
+    full = [1 for x0, x1 in whole if x0 <= left + 6 and x1 >= right - 6]
+    if len(full) < 2:
+        return across
+    # Row lines inside the frame, a tenth of its width or more in pieces.
+    table = []
+    for pieces in rows:
+        start, end = min(r[0] for r in pieces), max(r[2] for r in pieces)
+        covered = sum(r[2] - r[0] for r in pieces)
+        if start >= left - 6 and end <= right + 6 and covered >= 0.1 * (right - left):
+            table.append((start, end, pieces))
+    if len(table) < 3:
+        return across
+    out = [r for r in across if not any(r in span[2] for span in table)]
+    for _start, _end, pieces in table:
+        y = sum(r[1] * (r[2] - r[0]) for r in pieces) / max(1.0, sum(r[2] - r[0] for r in pieces))
+        thick = max(r[4] for r in pieces)
+        out.append((left, y, right, y, thick, pieces[0][5]))
+    return out
+
+
+def _row_table_cells(rules: list[tuple], words: list[_Word]) -> list[tuple]:
+    """
+    A table drawn with a line under each row and no column lines: its row
+    lines are drawn as Word draws such a table, a piece per cell with a dot
+    of line at each column edge, so the table is read back as one, its
+    columns where the words leave a clear gap down every row.
+    """
+    across = [r for r in rules if abs(r[1] - r[3]) < 0.5 and r[2] - r[0] >= 200]
+    groups: dict[tuple, list[tuple]] = {}
+    for rule in across:
+        key = next((k for k in groups if abs(k[0] - rule[0]) <= 1.5 and abs(k[1] - rule[2]) <= 1.5), (rule[0], rule[2]))
+        groups.setdefault(key, []).append(rule)
+    out = list(rules)
+    for (left, right), lines in groups.items():
+        if len(lines) < 3:
+            continue
+        lines.sort(key=lambda r: r[1])
+        top, bottom = lines[0][1] - 24.0, lines[-1][1]
+        inside = [w for w in words if left - 2 <= w.x0 and w.x1 <= right + 2 and top <= (w.y0 + w.y1) / 2 <= bottom]
+        if len(inside) < 8:
+            continue
+        busy = [False] * (int(right - left) + 2)
+        for word in inside:
+            for x in range(max(0, int(word.x0 - left)), min(len(busy), int(word.x1 - left) + 1)):
+                busy[x] = True
+        edges, start = [], None
+        for x, used in enumerate(busy):
+            if not used and start is None:
+                start = x
+            elif used and start is not None:
+                if x - start >= 6 and start > 0:
+                    edges.append(left + (start + x) / 2.0)
+                start = None
+        if len(edges) < 2:
+            continue
+        for rule in lines:
+            out.remove(rule)
+            _l, y, _r, _y, thick, colour = rule
+            cuts = [left] + edges + [right]
+            for a, b in zip(cuts, cuts[1:]):
+                a0 = a + (0.4 if a != left else 0.0)
+                b0 = b - (0.4 if b != right else 0.0)
+                out.append((a0, y, b0, y, thick, colour))
+            for edge in edges:
+                out.append((edge - 0.4, y, edge + 0.4, y, thick, colour))
+    return out
+
+
 def _tidy_rules(rules: list[tuple], fills: list[tuple] = ()) -> list[tuple]:
     """
     A scanned grid's lines, straightened: pieces of one line (broken where
@@ -807,6 +917,7 @@ def _tidy_rules(rules: list[tuple], fills: list[tuple] = ()) -> list[tuple]:
 
     across = joined(across, 1, 0, 2, lambda y, a, b, t, c: (a, y, b, y, t, c))
     down = joined(down, 0, 1, 3, lambda x, a, b, t, c: (x, a, x, b, t, c))
+    across = _row_lines(across)
 
     def snap(value, targets):
         near = [t for t in targets if abs(t - value) <= 5.0]
@@ -930,13 +1041,30 @@ def _marks(image, words: list[_Word], fills: list[tuple], rules: list[tuple], pa
         if (x <= 2 or y <= 2 or x + w >= width - 2 or y + h >= height - 2) and min(w, h) < _px(6):
             continue
         box = (x / _ZOOM, y / _ZOOM, (x + w) / _ZOOM, (y + h) / _ZOOM)
-        host = next((fill for fill in fills if fill[0] - 1 <= box[0] and fill[1] - 1 <= box[1] and box[2] <= fill[2] + 1 and box[3] <= fill[3] + 1), None)
+        # On a fill, give or take the blur of its edge in the scan.
+        host = next((fill for fill in fills if fill[0] - 3 <= box[0] and fill[1] - 3 <= box[1] and box[2] <= fill[2] + 3 and box[3] <= fill[3] + 3), None)
         if host is not None and (box[2] - box[0]) * (box[3] - box[1]) > 0.4 * (host[2] - host[0]) * (host[3] - host[1]):
             # The fill's own shading (a printed gradient, scan noise) is
             # near its colour; an emblem on it (a white palm on a green
             # square) stands right off it and is kept.
             ink = image[y: y + h, x: x + w][away[y: y + h, x: x + w] > 0]
             if not len(ink) or float(np.median(_distance(ink, host[4]))) < 240:
+                continue
+            # Words inside it: the bar's own texture (a gradient, a gold
+            # edge) around its type, which is written as words already.
+            within = sum(1 for word in words if box[0] <= (word.x0 + word.x1) / 2 <= box[2] and box[1] <= (word.y0 + word.y1) / 2 <= box[3])
+            if within >= 2:
+                continue
+        if host is not None:
+            # The paper at a corner of the bar's box (the scanned bar's edge
+            # is not quite straight), or ink of the bar's own colour: no
+            # mark on it.
+            ink = image[y: y + h, x: x + w][away[y: y + h, x: x + w] > 0]
+            if not len(ink) or float(np.median(_distance(ink, paper))) < 60 or float(np.median(_distance(ink, host[4]))) < 60:
+                continue
+            # Specks scattered over a box of the bar (its blurred edge, the
+            # scan's grain): a logo or a sign on a bar is solid ink.
+            if len(ink) < 0.04 * w * h:
                 continue
         if min(box[2] - box[0], box[3] - box[1]) < 2.0:
             continue  # a sliver along an edge
@@ -985,6 +1113,48 @@ def _png(rgb, alpha) -> bytes:
     return data.tobytes() if ok else b""
 
 
+def _read_missed(page: fitz.Page, words: list[_Word], marks: list[tuple]) -> list[tuple]:
+    """
+    Marks that are words the reader passed over: "(v11)," in a line of
+    print, with brackets and digits it did not take for a word. A mark of
+    the line's height, on a line beside its words, is read again on its own
+    and enlarged; read as a word, it joins the line in its neighbours'
+    style, and the line is no longer cut in two by a picture.
+    """
+    try:
+        from core import paddle_ocr
+    except Exception:
+        return marks
+    if not words or not marks:
+        return marks
+    kept = []
+    for box, png in marks:
+        x0, y0, x1, y1 = box
+        tall = y1 - y0
+        middle = (y0 + y1) / 2.0
+        row = [word for word in words if word.y0 <= middle <= word.y1 and 0.6 * (word.y1 - word.y0) <= tall <= 1.6 * (word.y1 - word.y0)]
+        near = [word for word in row if min(abs(word.x0 - x1), abs(x0 - word.x1)) <= 2.5 * tall]
+        if not near or x1 - x0 > 12 * tall:
+            kept.append((box, png))
+            continue
+        try:
+            clip = fitz.Rect(x0 - 1.5, y0 - 1.5, x1 + 1.5, y1 + 1.5) & page.rect
+            found = paddle_ocr.read_either(page.get_pixmap(matrix=fitz.Matrix(5.0, 5.0), clip=clip, alpha=False).tobytes("png")) or []
+        except Exception:
+            found = []
+        text = " ".join(item.text for item in sorted(found, key=lambda item: item.x0)).strip()
+        score = min((item.score for item in found), default=0.0)
+        # A sign on its own ("&", "%") only when it is read for sure.
+        letters = sum(1 for char in text if char.isalnum())
+        if not text or score < 60 or (letters < 1 and (score < 95 or len(text) > 2)):
+            kept.append((box, png))
+            continue
+        model = min(near, key=lambda word: min(abs(word.x0 - x1), abs(x0 - word.x1)))
+        words.append(_Word(text, x0, model.y0, x1, model.y1, score, model.color, model.stroke, model.bold,
+                           model.size, model.baseline, model.on_fill, model.cap))
+    return kept
+
+
 def rebuild_page(page: fitz.Page) -> Rebuilt | None:
     """The scanned page as a text page, or None when it should keep the plain reading."""
     words = _words(page)
@@ -998,7 +1168,9 @@ def rebuild_page(page: fitz.Page) -> Rebuilt | None:
     _size_and_weight(image, words, paper)
     rules = _rules(image, words, fills, paper)
     marks = _marks(image, words, fills, rules, paper)
+    marks = _read_missed(page, words, marks)
     rules = _tidy_rules(rules, fills)
+    rules = _row_table_cells(rules, words)
 
     document = fitz.open()
     out = document.new_page(width=page.rect.width, height=page.rect.height)
@@ -1592,6 +1764,47 @@ def _strip_tilt(ink) -> float:
     return angle
 
 
+def _layered(page: fitz.Page, infos=None) -> bool:
+    """
+    A scan stored in layers: a picture of the whole sheet with more pictures
+    (masks of the print, in black and in colour) laid over it. Office
+    scanners (Canon, Xerox, Ricoh) save pages so.
+    """
+    try:
+        infos = infos if infos is not None else (page.get_image_info() or [])
+    except Exception:
+        return False
+    area = float(page.rect.width * page.rect.height) or 1.0
+    whole = [i for i in infos if fitz.Rect(i["bbox"]).get_area() >= 0.85 * area]
+    return bool(whole) and len(infos) >= 2
+
+
+def flattened(page: fitz.Page) -> tuple | None:
+    """
+    A layered scan drawn as one picture: (document, page), or None when the
+    page is not one. Each layer would otherwise count as a picture of its
+    own, and a page of print would look like a page of pictures.
+    """
+    import cv2
+    import numpy as np
+
+    try:
+        if page.get_text("text").strip() or not _layered(page):
+            return None
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(3.0, 3.0), alpha=False, colorspace=fitz.csRGB)
+    except Exception:
+        return None
+    image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.stride)[:, : pixmap.width * 3]
+    image = image.reshape(pixmap.height, pixmap.width, 3)
+    ok, encoded = cv2.imencode(".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        return None
+    document = fitz.open()
+    out = document.new_page(width=float(page.rect.width), height=float(page.rect.height))
+    out.insert_image(out.rect, stream=encoded.tobytes(), keep_proportion=False)
+    return document, out
+
+
 def straightened(page: fitz.Page) -> tuple | None:
     """
     A scanned page photographed a little askew or bent, with its lines of
@@ -1616,7 +1829,9 @@ def straightened(page: fitz.Page) -> tuple | None:
     area = float(page.rect.width * page.rect.height) or 1.0
     if not infos or max(fitz.Rect(i["bbox"]).get_area() for i in infos) < 0.85 * area:
         return None
-    zoom = 2.0
+    # An office scanner's layered page (a colour picture under sharp masks
+    # of its print) is drawn finer, at about the masks' own resolution.
+    zoom = 3.0 if _layered(page, infos) else 2.0
     pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False, colorspace=fitz.csRGB)
     image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.stride)[:, : pixmap.width * 3]
     image = image.reshape(pixmap.height, pixmap.width, 3).copy()

@@ -1533,16 +1533,21 @@ def segment_grids(page: fitz.Page) -> list[tuple[list[float], list[float], list[
     The first row has no rule over it: it starts where its own text starts.
     """
     pieces: dict[float, list[tuple[float, float]]] = {}
+    pale: set[float] = set()
     for drawing in visible_drawings(page):
         rect = drawing.get("rect")
         if rect is None or float(rect.height) > 1.6 or float(rect.width) <= 0:
             continue
         ink = drawing.get("fill") if drawing.get("fill") is not None else drawing.get("color")
-        if ink is None or min(float(v) for v in list(ink)[:3]) > 0.75:
+        # A pale grey rule (a scan's light row lines) counts too, but only
+        # in a run of three or more (below).
+        if ink is None or min(float(v) for v in list(ink)[:3]) > 0.96:
             continue
         y = round((float(rect.y0) + float(rect.y1)) / 2.0, 1)
         key = next((k for k in pieces if abs(k - y) <= 0.4), y)
         pieces.setdefault(key, []).append((float(rect.x0), float(rect.x1)))
+        if min(float(v) for v in list(ink)[:3]) > 0.75:
+            pale.add(key)
     rules: list[tuple[float, list[float]]] = []
     for y, spans in pieces.items():
         spans.sort()
@@ -1578,7 +1583,7 @@ def segment_grids(page: fitz.Page) -> list[tuple[list[float], list[float], list[
             if len(other) == len(edges) and all(abs(a - b) <= 1.0 for a, b in zip(other, edges)) and other_y - run[-1][0] <= 80:
                 run.append((other_y, other))
                 used.add(j)
-        if len(run) < 2:
+        if len(run) < 2 or (len(run) < 3 and any(rule_y in pale for rule_y, _e in run)):
             continue
         # The first row: the text just over the first rule, inside the table.
         first = run[0][0]

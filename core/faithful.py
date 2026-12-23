@@ -1203,6 +1203,8 @@ class PageReading:
         return [atom for band in self.bands for atom in band]
 
 
+from core.doc_key import document_key  # noqa: E402
+
 _READINGS: dict[tuple, PageReading] = {}
 
 
@@ -1268,7 +1270,7 @@ def page_reading(page: fitz.Page, keep_unread: bool = True, from_picture: bool =
     """
     from core.docx_converter import _atoms_on_page, _cluster_baselines, _separate_overlapping_atoms
 
-    key = (id(page.parent), getattr(page.parent, "name", ""), page.number, keep_unread, from_picture)
+    key = (document_key(page.parent), getattr(page.parent, "name", ""), page.number, keep_unread, from_picture)
     cached = _READINGS.get(key)
     if cached is not None:
         return cached

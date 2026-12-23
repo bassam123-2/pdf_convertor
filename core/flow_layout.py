@@ -417,6 +417,10 @@ def write_flow_page(document, blocks: list, page_width: float, page_height: floa
     # Pictures inside the running header band are already in the Word header.
     if header_bottom > 0:
         body = [b for b in body if not (_kind(b) == "image" and _box(b)[3] <= header_bottom + 4)]
+    body, marks = _margin_marks(body, page_width)
+    # Where this page's paragraphs begin (new ones go in before the
+    # closing section properties).
+    start = len(document.element.body) - (1 if len(document.element.body) and document.element.body[-1].tag == qn("w:sectPr") else 0)
     gutter = find_gutter(body, page_width)
     for kind, items in _runs(body, gutter, page_width):
         if kind == "flow":
@@ -433,6 +437,65 @@ def write_flow_page(document, blocks: list, page_width: float, page_height: floa
         for cell, side, width in zip(cells, (left, right), widths):
             _write_blocks(_CellHost(cell, document), side, width - 8.0, height_pt, document, conv, counts)
         counts["column_tables"] = counts.get("column_tables", 0) + 1
+    if marks:
+        _float_marks(document, start, marks, counts)
+
+
+def _margin_marks(blocks: list, page_width: float) -> tuple[list, list]:
+    """
+    Small pictures in the page margin, beside the text column: initials or
+    a stamp a signer put beside each page. In the flow they would sit in a
+    paragraph of their own, mid-page, and push the text aside; they float
+    where the page has them instead.
+    """
+    texts = sorted(_box(b) for b in blocks if _kind(b) == "text")
+    if len(texts) < 3:
+        floating = [b for b in blocks if getattr(b, "floating", False)]
+        return [b for b in blocks if b not in floating], floating
+    lefts = sorted(box[0] for box in texts)
+    rights = sorted(box[2] for box in texts)
+    left = lefts[len(lefts) // 10]
+    right = rights[-1 - len(rights) // 10]
+    kept, marks = [], []
+    for block in blocks:
+        if _kind(block) == "image" and getattr(block, "data", None):
+            x0, _y0, x1, _y1 = _box(block)
+            if getattr(block, "floating", False):
+                marks.append(block)
+                continue
+            if x1 - x0 <= page_width * 0.15 and (x0 >= right - 4.0 or x1 <= left + 4.0):
+                marks.append(block)
+                continue
+        kept.append(block)
+    return kept, marks
+
+
+def _float_marks(document, start: int, marks: list, counts: dict) -> None:
+    """The margin marks, floating at their place on the page, over nothing."""
+    from io import BytesIO
+
+    from docx.shared import Emu
+    from docx.text.paragraph import Paragraph
+
+    from core.html_layout import _float_drawing
+
+    body = document.element.body
+    host = None
+    for element in list(body)[start:]:
+        if element.tag == qn("w:p"):
+            host = Paragraph(element, document._body)
+            break
+    if host is None:
+        host = document.add_paragraph()
+    for block in marks:
+        x0, y0, x1, y1 = _box(block)
+        try:
+            run = host.add_run()
+            run.add_picture(BytesIO(block.data), width=Emu(int((x1 - x0) * 12700)))
+            _float_drawing(run, x0, y0, x1 - x0, y1 - y0, False)
+            counts["images"] = counts.get("images", 0) + 1
+        except Exception:
+            continue
 
 
 def _rule_ink(page, box) -> tuple[str, float]:
@@ -608,8 +671,11 @@ def blocks_from_faithful(page, payload) -> list:
             continue
         if rect.get_area() / page_area > 0.85:
             continue  # a page-sized backdrop or scan, not a figure
-        # A picture a table was read from is replaced by that table.
+        # A picture a table was read from is replaced by that table; a
+        # small one in one of its cells (a signature, a stamp) goes into
+        # that cell.
         if any((fitz.Rect(t) & rect).get_area() >= rect.get_area() * 0.6 for t in table_boxes + picture_boxes):
+            _into_cell(page, blocks, info, rect)
             continue
         if _decoration(page, tuple(float(v) for v in box)):
             continue  # page decoration under the text: the flow has no backdrop
@@ -725,17 +791,26 @@ def _banner_rows(page, blocks: list) -> list:
         # Items a clear gap apart are cells; a logo is a cell of its own.
         inside.sort(key=lambda b: _box(b)[0])
         cells: list[list] = []
+        overlap = False
         for block in inside:
-            if cells and _kind(block) == "text" and _kind(cells[-1][-1]) == "text" and _box(block)[0] - max(_box(b)[2] for b in cells[-1]) < 24:
+            reach = max(_box(b)[2] for b in cells[-1]) if cells else 0.0
+            if cells and _box(block)[0] < reach - 2.0 and (_kind(block) != "text" or _kind(cells[-1][-1]) != "text"):
+                # A mark over the words (a sign the reader kept as a
+                # picture): the bar is no row of cells.
+                overlap = True
+                break
+            if cells and _kind(block) == "text" and _kind(cells[-1][-1]) == "text" and _box(block)[0] - reach < 24:
                 cells[-1].append(block)
             else:
                 cells.append([block])
-        if wide and len(cells) < 2:
+        if overlap or (wide and len(cells) < 2):
             continue
         edges = [bar.x0]
         for left, right in zip(cells, cells[1:]):
             edges.append((max(_box(b)[2] for b in left) + min(_box(b)[0] for b in right)) / 2)
         edges.append(bar.x1)
+        if any(edges[i + 1] - edges[i] < 4.0 for i in range(len(edges) - 1)):
+            continue
         row: list[str] = []
         styles: dict = {}
         aligns: dict = {}
@@ -884,6 +959,40 @@ def _media_rows(page, blocks: list) -> list:
     return kept
 
 
+def _into_cell(page, blocks: list, info: dict, rect) -> bool:
+    """
+    A small picture over a table (a signature across its rows, a stamp):
+    it floats over the table where the page has it, as the margin marks do.
+    The rows keep their printed depth, so it lands on its rows.
+    """
+    import fitz
+
+    from core.docx_converter import ImageBlock
+
+    middle = fitz.Point((rect.x0 + rect.x1) / 2, (rect.y0 + rect.y1) / 2)
+    for block in blocks:
+        if _kind(block) != "table" or not fitz.Rect(block.bbox).contains(middle):
+            continue
+        if rect.get_area() > fitz.Rect(block.bbox).get_area() * 0.3:
+            return False
+        data = None
+        xref = int(info.get("xref") or 0)
+        try:
+            if xref:
+                from core.docx_converter import _image_bytes
+
+                data = _image_bytes(page, xref)
+            if not data:
+                data = page.get_pixmap(matrix=fitz.Matrix(3, 3), clip=rect, alpha=False).tobytes("png")
+        except Exception:
+            return False
+        mark = ImageBlock((rect.x0, rect.y0, rect.x1, rect.y1), data, rect.width, rect.height, "center")
+        mark.floating = True
+        blocks.append(mark)
+        return True
+    return False
+
+
 def _vector_figures(page, blocks: list) -> list:
     """
     Keep a drawn infographic (coloured shapes with white words in them) as
@@ -943,6 +1052,10 @@ def _vector_figures(page, blocks: list) -> list:
         inside = [b for b in kept if _kind(b) == "text" and figure.contains(fitz.Point((_box(b)[0] + _box(b)[2]) / 2, (_box(b)[1] + _box(b)[3]) / 2))]
         if len(inside) < 3 or figure.height < 40:
             continue  # a banner, not a figure
+        parts = [shape for shape in shapes if shape.intersects(figure)]
+        starts = [_box(b)[0] for b in inside]
+        if len(parts) <= 1 and max(starts) - min(starts) <= 4.0:
+            continue  # one bar of lines under each other: a heading box
         # Shapes that touch each other on one row belong to one figure.
         for shape in shapes:
             if shape.intersects(figure + (-6, -6, 6, 6)):

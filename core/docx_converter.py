@@ -24,6 +24,8 @@ A password-protected file:
 
 from __future__ import annotations
 
+from core.doc_key import document_key
+
 from core.safe_tables import find_tables as _safe_find_tables
 
 import argparse
@@ -4508,7 +4510,7 @@ def _image_entries(page: fitz.Page) -> list[dict]:
     name = getattr(page.parent, "name", "") or ""
     # Only files on disk: a document made in memory (a rebuilt scan page)
     # has no name, and its identity can be reused once it is closed.
-    key = (id(page.parent), name, page.number, getattr(page.parent, "page_count", 0)) if name else None
+    key = (document_key(page.parent), name, page.number, getattr(page.parent, "page_count", 0)) if name else None
     if key is not None and key in _IMAGE_ENTRIES:
         return [dict(item) for item in _IMAGE_ENTRIES[key]]
     try:
@@ -5867,6 +5869,16 @@ def _header_strip(page: fitz.Page) -> tuple[bytes, float, float, str, tuple[floa
     down to a single mark is what turned the header into a thumbnail. The
     picture keeps the band's own height-to-width ratio.
     """
+    try:
+        from core.scan_rebuild import _layered
+
+        if _layered(page):
+            # A scan stored in layers: the masks over the sheet's picture are
+            # where its print is, not a header's art. The page is rebuilt
+            # from its picture, banner and all.
+            return None
+    except Exception:
+        pass
     art = _header_art(page)
     if art is None:
         return None
@@ -6267,10 +6279,13 @@ def _filled_band(page: fitz.Page, edge: str) -> tuple[float, float] | None:
             return
         boxes.append(box)
 
-    for image in _image_entries(page):
-        bbox = image.get("bbox")
-        if bbox:
-            keep((float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])))
+    images = [image.get("bbox") for image in _image_entries(page) if image.get("bbox")]
+    # A scan stored in layers (a picture of the whole sheet with masks of
+    # its print over it): the masks' boxes are where print is, not bands.
+    # The page is rebuilt from its picture, banner and all.
+    scan = any((float(b[2]) - float(b[0])) * (float(b[3]) - float(b[1])) >= 0.85 * width * height for b in images)
+    for bbox in images if not scan else []:
+        keep((float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])))
     try:
         from core.table_rebuild import visible_drawings
         drawings = visible_drawings(page)
@@ -6445,8 +6460,13 @@ def _read_chrome(document: fitz.Document, page_indexes: list[int] | None = None)
             chrome.header_top = top
     if chrome.header_png is None and len(header_strips) >= threshold:
         # Logos are several small marks. Together they are the header band.
-        ranked = sorted(header_strips, key=lambda item: item[1])
-        data, band, strip_width, align, box = ranked[len(ranked) // 2]
+        # The band the most pages share: one page's band may run on into a
+        # bar of its own just under it (a table's header row).
+        def agreeing(item):
+            return sum(1 for other in header_strips if abs(other[1] - item[1]) <= 3.0 and abs(other[4][1] - item[4][1]) <= 3.0)
+
+        ranked = sorted(header_strips, key=lambda item: (-agreeing(item), item[1]))
+        data, band, strip_width, align, box = ranked[0]
         chrome.header_png = data
         chrome.header_band = band
         chrome.header_width = strip_width
@@ -7479,6 +7499,34 @@ def _capture_flow(
         # editable text. The faithful reader would leave them in the picture.
         notes.append(f"Page {page_number}: read from the page picture (the font stores Arabic letters as Latin ones).")
         return _positioned(_capture_page, page, plumber_page, background_xrefs, furniture, schema, page_number, notes, options, repair)
+    if not digital_layer and not (page_number == 1 and options.preserve_first_page):
+        # A scan is made level, and a scan stored in layers is joined into
+        # one picture, before anything on it is looked for: each layer of
+        # print would otherwise pass for a picture or a table of its own.
+        level = None
+        try:
+            from core.scan_rebuild import straightened
+
+            level = straightened(page)
+        except Exception as exc:
+            notes.append(f"Page {page_number}: the scan could not be straightened ({exc}).")
+        if level is not None:
+            # A phone scan turned a little, by more at one end of the sheet
+            # than the other: its lines are made level before they are read.
+            notes.append(f"Page {page_number}: the scan was tilted; its lines were levelled before reading.")
+            page = level[1]
+        else:
+            try:
+                from core.scan_rebuild import flattened
+
+                level = flattened(page)
+            except Exception:
+                level = None
+            if level is not None:
+                # An office scanner's page in layers (a colour picture under
+                # masks of its print) is read as the one sheet it shows.
+                notes.append(f"Page {page_number}: the scan's layers were joined into one picture before reading.")
+                page = level[1]
     # A page that is only a picture of a table has almost no text layer, yet
     # its table can be read from the picture. Such a page is read here too.
     table_picture = False
@@ -7516,32 +7564,30 @@ def _capture_flow(
         # No text layer: a scan, or a page printed with "Print to PDF" whose
         # letters are drawn as shapes. Its words are read from the page
         # picture and flow as paragraphs; its photos stay photos.
-        level = None
-        try:
-            from core.scan_rebuild import straightened
-
-            level = straightened(page)
-        except Exception as exc:
-            notes.append(f"Page {page_number}: the scan could not be straightened ({exc}).")
-        if level is not None:
-            # A phone scan turned a little, by more at one end of the sheet
-            # than the other: its lines are made level before they are read.
-            notes.append(f"Page {page_number}: the scan was tilted; its lines were levelled before reading.")
-            page = level[1]
+        # A form with boxes to tick keeps the form reader: each field, box
+        # and mark its own object. A neat printed page with no boxes (a
+        # report or letter with its tables, signatures and their lines) is
+        # rebuilt with its layout first; the form reader takes it when the
+        # rebuild cannot read it as flowing text.
         form = None
         try:
             if faithful.looks_like_form(page):
                 form = faithful.scan_form_page(page)
         except Exception as exc:
             notes.append(f"Page {page_number}: the form reader failed ({exc}).")
+        ticks = 0
+        if form is not None:
+            found = re.search(r"(\d+) check boxes", " ".join(form.notes))
+            ticks = int(found.group(1)) if found else 0
+        if form is None or ticks < 2:
+            rebuilt = _rebuilt_scan(page, page_number, notes, repair)
+            if rebuilt is not None:
+                return rebuilt
         if form is not None:
             notes.extend(form.notes)
             record = WordPage(page_number, [], width, height, kind="scan")
             record.faithful = form
             return record
-        rebuilt = _rebuilt_scan(page, page_number, notes, repair)
-        if rebuilt is not None:
-            return rebuilt
         # A scanned Arabic letter: its words are read from the picture and
         # written where the page has them, its logo stays a picture.
         rebuilt = _rebuilt_form(page, page_number, notes, repair, scanned=True)
@@ -7885,7 +7931,7 @@ def _running_picture_boxes(document) -> list:
     furniture, not its content, and in the flowing layout they would show
     up between paragraphs on every page.
     """
-    key = (id(document), getattr(document, "name", ""))
+    key = (document_key(document), getattr(document, "name", ""))
     if key in _RUNNING:
         return _RUNNING[key]
     counts: dict[tuple, int] = {}
@@ -8155,7 +8201,7 @@ def _learn_scan_words(document_pdf, numbers: list[int]) -> None:
             page = document_pdf[number - 1]
             if (page.get_text("text") or "").strip():
                 continue
-            level = scan_rebuild.straightened(page)
+            level = scan_rebuild.straightened(page) or scan_rebuild.flattened(page)
             target = level[1] if level else page
             for atom in _ocr_word_atoms(target):
                 seen.append(((atom.text or "").strip(), float(getattr(atom, "conf", 0.0) or 0.0)))
@@ -8332,6 +8378,24 @@ def _frame_for(record: WordPage, options: WordOptions):
     scale, offset_x, offset_y = _frame_scale(record, options)
     blocks = _scaled_blocks(record.blocks, scale, offset_x, offset_y)
     return blocks, _A4_WIDTH, _A4_HEIGHT, (_A4_WIDTH, _A4_HEIGHT)
+
+
+def _without_header_copies(blocks: list, chrome: _PageChrome) -> list:
+    """
+    Leave out what lies inside the running header's band: the Word header
+    prints that band (a scanned letterhead, a coloured bar with its logo),
+    and a page rebuilt from its picture would draw it a second time.
+    """
+    if not chrome.header_png or chrome.header_band <= 0:
+        return blocks
+    bottom = float(chrome.header_top) + float(chrome.header_band)
+    kept = []
+    for block in blocks:
+        box = getattr(block, "bbox", None)
+        if box is not None and float(box[3]) <= bottom + 6.0 and (float(box[1]) + float(box[3])) / 2.0 < bottom:
+            continue
+        kept.append(block)
+    return kept
 
 
 def _without_footer_copies(blocks: list, chrome: _PageChrome, frame_height: float) -> list:
@@ -8604,6 +8668,8 @@ def _write_word_build(build: WordBuild, output: Path, word, options) -> dict:
             signature = sign
             if footer_on:
                 blocks = _without_footer_copies(blocks, build.chrome, frame_h)
+            if header_on:
+                blocks = _without_header_copies(blocks, build.chrome)
             if getattr(build.options, "flow", True) and not getattr(record, "frames", False):
                 from core.flow_layout import write_flow_page
 
