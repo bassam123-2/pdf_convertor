@@ -1,14 +1,21 @@
-# Build the Windows installer, on request.
+# Build the Windows installer on every push to main, and on request.
 #
 # The packaged app runs its own self test (every module, Tesseract with
 # Arabic, a real PDF to Word conversion) before the installer is made. The
 # installer is attached to the run and published on the "windows-latest"
-# release, so the newest build is always at the same download link.
+# release, so the newest build is always at the same download link. A newer
+# push cancels a build still running, so only the latest one finishes.
 name: Windows app
 
 on:
-  # Built only when asked (Actions → Windows app → Run workflow): the work
-  # goes on in the Streamlit page; an installer is made when one is wanted.
+  push:
+    branches: [main]
+    # Changes that do not reach the app make no new installer.
+    paths-ignore:
+      - "tests/**"
+      - "**/*.md"
+      - "outputs/**"
+  # Actions → Windows app → Run workflow, to build again by hand.
   workflow_dispatch:
 
 permissions:
