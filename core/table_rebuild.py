@@ -102,11 +102,17 @@ def table_columns_too_narrow(table: RebuiltTable) -> bool:
     if not rows or not widths:
         return False
     cols = min(len(widths), max(len(row) for row in rows))
+    # A merged cell (a title across the table) has the width of its span.
+    merged: set[tuple[int, int]] = set()
+    for ri, row_spans in enumerate(getattr(table, "spans", None) or []):
+        for first, last in row_spans:
+            if last > first:
+                merged.add((ri, first))
     for ci in range(cols):
         width = float(widths[ci] or 0.0)
         longest = 0
-        for row in rows:
-            if ci >= len(row):
+        for ri, row in enumerate(rows):
+            if ci >= len(row) or (ri, ci) in merged:
                 continue
             # Multi-line cells (stacked dates) are judged by the longest line,
             # not the joined length — wrapping is intentional there.
@@ -145,7 +151,11 @@ def table_is_usable(table: RebuiltTable) -> bool:
         long_cells = sum(1 for row in rows for cell in row if len((cell or "").strip()) > 80)
         # A label column ("TO:", "CC:", "SUBJECT:") beside long values is a
         # form's table, not a prose frame.
-        labels = len(rows) >= 3 and all(0 < len((row[0] or "").strip()) <= 25 for row in rows)
+        # The first row may be the table's title bar over them.
+        def labelled(body):
+            return len(body) >= 3 and all(0 < len((row[0] or "").strip()) <= 25 for row in body)
+
+        labels = labelled(rows) or labelled(rows[1:])
         if long_cells >= max(3, len(rows) // 2) and cols <= 3 and not labels:
             return False
         return True
@@ -1299,6 +1309,7 @@ def _rebuild_vector(page: fitz.Page, region: ImageRegion) -> RebuiltTable | None
         return _geometric_vector_fallback(page, region)
     bbox, widths, heights = _snap_to_rules(page, region.bbox, widths, heights)
     rows = _reread_cells(page, bbox, rows, widths, heights)
+    rows, spans = _merged_cells(page, bbox, rows, widths, heights)
     fills = _sample_fills(page, bbox, rows, widths, heights)
     rebuilt = RebuiltTable(
         kind="vector",
@@ -1312,6 +1323,12 @@ def _rebuild_vector(page: fitz.Page, region: ImageRegion) -> RebuiltTable | None
         rtl=_page_rtl(page),
         notes=[f"vector table: {region.reason}"],
     )
+    if spans:
+        rebuilt.spans = spans
+    if getattr(page.parent, "_pdf_tool_rebuilt", False):
+        # A page rebuilt from a scan: its cells keep their colours and
+        # weight (gold labels, a bold title).
+        rebuilt.styles = _cell_styles(page, bbox, rows, widths, heights, spans)
     rebuilt.usable = table_is_usable(rebuilt)
     if not rebuilt.usable:
         try:
@@ -1323,6 +1340,116 @@ def _rebuild_vector(page: fitz.Page, region: ImageRegion) -> RebuiltTable | None
         except Exception:
             return None
     return rebuilt
+
+
+def _cell_styles(page: fitz.Page, bbox: tuple, rows: list[list[str]], widths: list[float], heights: list[float], spans: list) -> dict:
+    """Each cell's styled runs, read from the glyphs in its box."""
+    try:
+        from core.docx_converter import _cell_runs
+        from core.faithful import page_reading
+
+        atoms = page_reading(page).letters
+    except Exception:
+        return {}
+    x_edges = [float(bbox[0])]
+    for width in widths:
+        x_edges.append(x_edges[-1] + width)
+    y_edges = [float(bbox[1])]
+    for height in heights:
+        y_edges.append(y_edges[-1] + height)
+    styles: dict = {}
+    for r in range(len(rows)):
+        groups = spans[r] if r < len(spans) and spans[r] else [(c, c) for c in range(len(widths))]
+        for first, last in groups:
+            if not (rows[r][first] or "").strip():
+                continue
+            box = (x_edges[first], y_edges[r], x_edges[last + 1], y_edges[r + 1])
+            try:
+                _text, runs = _cell_runs(atoms, box)
+            except Exception:
+                continue
+            if runs:
+                styles[(r, first)] = runs
+    return styles
+
+
+def _merged_cells(page: fitz.Page, bbox: tuple, rows: list[list[str]], widths: list[float], heights: list[float]) -> tuple[list[list[str]], list]:
+    """
+    Cells no drawn line divides are one cell: a title bar across the top
+    of a table, a row whose label runs over two columns. The finder cuts
+    every row at every column edge, through the words of such a row; where
+    no vertical line crosses an edge within a row, the cells either side
+    are merged and read again as one.
+    """
+    cols = max((len(row) for row in rows), default=0)
+    if cols < 2 or len(widths) != cols or len(heights) != len(rows):
+        return rows, []
+    verticals, _horizontals = _ruling_lines(page)
+    x_edges = [float(bbox[0])]
+    for width in widths:
+        x_edges.append(x_edges[-1] + width)
+    y_edges = [float(bbox[1])]
+    for height in heights:
+        y_edges.append(y_edges[-1] + height)
+
+    def crossed(edge: float, top: float, bottom: float) -> bool:
+        need = 0.5 * (bottom - top)
+        return any(abs(x - edge) <= 3.0 and min(y1, bottom) - max(y0, top) >= need for x, y0, y1 in verticals)
+
+    try:
+        from core.arabic_fixer import plain_arabic
+        from core.docx_converter import _atoms_in, _cluster_baselines, _logical_text
+        from core.faithful import page_reading
+
+        atoms = page_reading(page).letters
+    except Exception:
+        return rows, []
+
+    def written_across(edge: float, top: float, bottom: float) -> bool:
+        # The row's words run on over the edge: a glyph on it, or the
+        # glyphs either side of it no wider apart than a word space.
+        inside = [a for a in atoms if a.text.strip() and top <= (a.y0 + a.y1) / 2 <= bottom]
+        if any(a.x0 + 0.5 < edge < a.x1 - 0.5 for a in inside):
+            return True
+        for a in inside:
+            if a.x1 <= edge:
+                for b in inside:
+                    if b.x0 >= edge and abs(a.y1 - b.y1) < 2.5 and b.x0 - a.x1 < 0.6 * max(4.0, a.y1 - a.y0):
+                        return True
+        return False
+
+    groups_by_row = []
+    any_line = False
+    for r in range(len(rows)):
+        top, bottom = y_edges[r], y_edges[r + 1]
+        groups = [[0]]
+        for c in range(1, cols):
+            if crossed(x_edges[c], top, bottom):
+                any_line = True
+                groups.append([c])
+            elif written_across(x_edges[c], top, bottom):
+                groups[-1].append(c)
+            else:
+                groups.append([c])
+        groups_by_row.append(groups)
+    if not any_line or all(len(groups) == cols for groups in groups_by_row):
+        return rows, []
+    spans = []
+    out = []
+    for r, groups in enumerate(groups_by_row):
+        row = list(rows[r])
+        for group in groups:
+            if len(group) < 2:
+                continue
+            box = (x_edges[group[0]], y_edges[r], x_edges[group[-1] + 1], y_edges[r + 1])
+            lines = [plain_arabic(_logical_text(band)).strip() for band in _cluster_baselines(_atoms_in(atoms, box))]
+            text = "\n".join(line for line in lines if line)
+            row[group[0]] = text or " ".join(row[c] for c in group if row[c])
+            for c in group[1:]:
+                row[c] = ""
+        out.append(row)
+        spans.append([(group[0], group[-1]) for group in groups])
+    return out, spans
 
 
 def _reread_cells(page: fitz.Page, bbox: tuple, rows: list[list[str]], widths: list[float], heights: list[float]) -> list[list[str]]:

@@ -793,12 +793,13 @@ def _span(boxes: list[tuple]) -> tuple:
     return (x0, y0, x1 - x0, y1 - y0)
 
 
-def _row_lines(across: list[tuple]) -> list[tuple]:
+def _row_lines(across: list[tuple], fills: list[tuple] = (), down: list[tuple] = ()) -> list[tuple]:
     """
     The row lines of a table drawn without column lines, faint in the scan
     and broken into pieces where it was lightest. Three or more lines, one
-    under another, that start and end at the same place are such rows: each
-    is drawn whole, so the table reads as a table.
+    under another, inside the table's frame are such rows: each is drawn
+    whole, so the table reads as a table. The frame is the width of two
+    lines that run whole, or of the coloured header bar over the rows.
     """
     rows: list[list[tuple]] = []
     for rule in sorted(across, key=lambda r: r[1]):
@@ -806,30 +807,54 @@ def _row_lines(across: list[tuple]) -> list[tuple]:
             rows[-1].append(rule)
         else:
             rows.append([rule])
-    # The table's frame: lines that run its whole width (two at least).
+    frames: list[tuple[float, float, float]] = []
     whole = [(min(r[0] for r in p), max(r[2] for r in p)) for p in rows]
     whole = [(x0, x1) for x0, x1 in whole if x1 - x0 >= 200]
-    if len(whole) < 2:
-        return across
-    left = min(x0 for x0, _x1 in whole)
-    right = max(x1 for _x0, x1 in whole)
-    full = [1 for x0, x1 in whole if x0 <= left + 6 and x1 >= right - 6]
-    if len(full) < 2:
-        return across
-    # Row lines inside the frame, a tenth of its width or more in pieces.
-    table = []
-    for pieces in rows:
-        start, end = min(r[0] for r in pieces), max(r[2] for r in pieces)
-        covered = sum(r[2] - r[0] for r in pieces)
-        if start >= left - 6 and end <= right + 6 and covered >= 0.1 * (right - left):
-            table.append((start, end, pieces))
-    if len(table) < 3:
-        return across
-    out = [r for r in across if not any(r in span[2] for span in table)]
-    for _start, _end, pieces in table:
-        y = sum(r[1] * (r[2] - r[0]) for r in pieces) / max(1.0, sum(r[2] - r[0] for r in pieces))
-        thick = max(r[4] for r in pieces)
-        out.append((left, y, right, y, thick, pieces[0][5]))
+    if len(whole) >= 2:
+        left = min(x0 for x0, _x1 in whole)
+        right = max(x1 for _x0, x1 in whole)
+        if sum(1 for x0, x1 in whole if x0 <= left + 6 and x1 >= right - 6) >= 2:
+            frames.append((left, right, -1.0))
+    # The bar's width only where no two lines give the frame already, and
+    # no column line comes down from the bar (a drawn grid reads as one).
+    for fill in fills if not frames else []:
+        if fill[2] - fill[0] >= 200 and fill[3] - fill[1] >= 8:
+            if any(fill[0] + 4 < v[0] < fill[2] - 4 and abs(min(v[1], v[3]) - fill[3]) <= 4.0 for v in down):
+                continue
+            frames.append((float(fill[0]), float(fill[2]), float(fill[3])))
+    done: set[int] = set()
+    out = list(across)
+    for left, right, top in frames:
+        # Row lines inside the frame, a tenth of its width or more in
+        # pieces; under a header bar, the rows that follow it closely.
+        table = []
+        last = top
+        for index, pieces in enumerate(rows):
+            if index in done:
+                continue
+            start, end = min(r[0] for r in pieces), max(r[2] for r in pieces)
+            covered = sum(r[2] - r[0] for r in pieces)
+            y = pieces[0][1]
+            if top >= 0:
+                if y <= top - 2.0:
+                    continue
+                if y - last > 80.0:
+                    break
+                # A row of the bar's table lines up with the bar's edge; a
+                # grid of its own under it (narrower, boxed) is left alone.
+                if start > left + 8 and end < right - 8:
+                    continue
+            if start >= left - 6 and end <= right + 6 and covered >= 0.1 * (right - left):
+                table.append((index, pieces))
+                last = y
+        if len(table) < 3:
+            continue
+        for index, pieces in table:
+            done.add(index)
+            out = [r for r in out if r not in pieces]
+            y = sum(r[1] * (r[2] - r[0]) for r in pieces) / max(1.0, sum(r[2] - r[0] for r in pieces))
+            thick = max(r[4] for r in pieces)
+            out.append((left, y, right, y, thick, pieces[0][5]))
     return out
 
 
@@ -881,7 +906,7 @@ def _row_table_cells(rules: list[tuple], words: list[_Word]) -> list[tuple]:
     return out
 
 
-def _tidy_rules(rules: list[tuple], fills: list[tuple] = ()) -> list[tuple]:
+def _tidy_rules(rules: list[tuple], fills: list[tuple] = (), words: list = ()) -> list[tuple]:
     """
     A scanned grid's lines, straightened: pieces of one line (broken where
     the scan is faint or tilts a little) join, lines of one column share one
@@ -917,7 +942,7 @@ def _tidy_rules(rules: list[tuple], fills: list[tuple] = ()) -> list[tuple]:
 
     across = joined(across, 1, 0, 2, lambda y, a, b, t, c: (a, y, b, y, t, c))
     down = joined(down, 0, 1, 3, lambda x, a, b, t, c: (x, a, x, b, t, c))
-    across = _row_lines(across)
+    across = _row_lines(across, fills, down)
 
     def snap(value, targets):
         near = [t for t in targets if abs(t - value) <= 5.0]
@@ -948,12 +973,54 @@ def _tidy_rules(rules: list[tuple], fills: list[tuple] = ()) -> list[tuple]:
 
     down = [extend_down(r) for r in down]
 
+    # A column line in a table whose rows were drawn whole (above) runs
+    # from its first row to its last, up to the header bar over it: the
+    # scan kept it only where it was darkest.
+    frames: dict[tuple, list[float]] = {}
+    for r in across:
+        key = next((k for k in frames if abs(k[0] - r[0]) <= 1.0 and abs(k[1] - r[2]) <= 1.0), (r[0], r[2]))
+        frames.setdefault(key, []).append(r[1])
+
+    def through_rows(rule):
+        x, top, _x, bottom, thick, colour = rule
+        for (left, right), ys in frames.items():
+            if len(ys) < 3 or not left + 4 < x < right - 4:
+                continue
+            # A boxed grid (lines down both its sides) is closed already.
+            if any(abs(v[0] - left) <= 4 for v in down) and any(abs(v[0] - right) <= 4 for v in down):
+                continue
+            # Only the rows of its own table: rows close under each other,
+            # not the next table further down the page.
+            ys = sorted(ys)
+            runs = [[ys[0]]]
+            for y in ys[1:]:
+                if y - runs[-1][-1] <= 60.0:
+                    runs[-1].append(y)
+                else:
+                    runs.append([y])
+            own = [run for run in runs if len(run) >= 3 and not (bottom < run[0] - 2 or top > run[-1] + 2)]
+            if not own:
+                continue
+            first, last = own[0][0], own[-1][-1]
+            bar = [f for f in fills if f[0] <= left + 6 and f[2] >= right - 6 and 0 <= first - f[3] <= 40]
+            start = max(f[3] for f in bar) if bar else first
+            return (x, min(top, start), x, max(bottom, last), thick, colour)
+        return rule
+
+    down = [through_rows(r) for r in down]
+
     # A column line that stops at a coloured header bar runs on through it:
     # the bar's own white gaps were the column lines there.
     def through_bar(rule):
         x, top, _x, bottom, thick, colour = rule
         for fill in fills:
             if fill[0] + 2 < x < fill[2] - 2 and abs(top - fill[3]) <= 4.0:
+                # Not through a title bar whose words run across it.
+                on_bar = [w for w in words if fill[1] <= (w.y0 + w.y1) / 2 <= fill[3]]
+                if any(w.x0 + 1 < x < w.x1 - 1 for w in on_bar) or any(
+                    a.x1 <= x <= b.x0 and b.x0 - a.x1 < 20 and abs(a.y1 - b.y1) < 3 for a in on_bar for b in on_bar
+                ):
+                    continue
                 top = fill[1]
         return (x, top, x, bottom, thick, colour)
 
@@ -1169,10 +1236,12 @@ def rebuild_page(page: fitz.Page) -> Rebuilt | None:
     rules = _rules(image, words, fills, paper)
     marks = _marks(image, words, fills, rules, paper)
     marks = _read_missed(page, words, marks)
-    rules = _tidy_rules(rules, fills)
+    rules = _tidy_rules(rules, fills, words)
     rules = _row_table_cells(rules, words)
 
     document = fitz.open()
+    # Read back as a page rebuilt from a scan: every word on it is ours.
+    document._pdf_tool_rebuilt = True
     out = document.new_page(width=page.rect.width, height=page.rect.height)
     for x0, y0, x1, y1, colour in fills:
         out.draw_rect(fitz.Rect(x0, y0, x1, y1), color=None, fill=_snap_fill(colour), overlay=True)

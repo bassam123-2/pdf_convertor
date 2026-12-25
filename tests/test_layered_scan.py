@@ -68,3 +68,27 @@ def test_margin_initials_float_beside_the_text():
     assert "<wp:anchor" in xml and "<wp:inline" not in xml
     # The first paragraph holds the mark; the text keeps no indent for it.
     assert not re.search(r'<w:ind [^>]*w:left="[0-9]{4,}"', xml)
+
+
+def test_a_title_bar_over_a_label_table_is_one_merged_cell():
+    from core.table_rebuild import RebuiltTable, _merged_cells, table_is_usable
+
+    document = fitz.open()
+    page = document.new_page(width=595, height=842)
+    page.draw_rect(fitz.Rect(40, 100, 540, 130), color=None, fill=(0.05, 0.1, 0.2))
+    page.insert_text((46, 120), "LAYER 2 - REPORTS TO SHARED SERVICES COMMITTEE", fontname="helv", fontsize=9, color=(1, 1, 1))
+    labels = ["ROLE COVERED", "MEMBERS", "CHAIR", "AUTHORITY"]
+    for index, label in enumerate(labels):
+        y = 130 + index * 30
+        page.insert_text((46, y + 18), label, fontname="helv", fontsize=8)
+        page.insert_text((140, y + 18), "A long value that runs across most of the cell beside its label, " * 2, fontname="helv", fontsize=7)
+        page.draw_line((40, y + 30), (540, y + 30), color=(0.6, 0.6, 0.6), width=1)
+    page.draw_line((133, 130), (133, 250), color=(0.6, 0.6, 0.6), width=1)
+    rows = [["LAYER 2 - REPORTS", "TO SHARED SERVICES COMMITTEE"]] + [[label, "value " * 20] for label in labels]
+    widths, heights = [93.0, 407.0], [30.0] * 5
+    merged, spans = _merged_cells(page, (40, 100, 540, 250), rows, widths, heights)
+    assert spans[0] == [(0, 1)] and spans[1] == [(0, 0), (1, 1)]
+    assert "SHARED SERVICES" in merged[0][0] and merged[0][1] == ""
+    table = RebuiltTable(kind="vector", bbox=(40, 100, 540, 250), rows=merged, fills=[], widths=widths,
+                         heights=heights, confidences=[], rules=True, rtl=False, notes=[], spans=spans)
+    assert table_is_usable(table)
